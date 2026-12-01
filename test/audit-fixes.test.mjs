@@ -175,17 +175,9 @@ test('audit: ipRejectReason 分类解析后的地址', async () => {
 
 // ---- 7. API 同源收紧 + briefs/digest day 校验 + restore/import 门控 ----
 
-const mkReq = (method, url, body, headers = {}) => ({
-  method, url, headers,
-  on(ev, cb) { if (ev === 'end') setImmediate(cb); if (ev === 'data' && body !== undefined) cb(Buffer.from(JSON.stringify(body))) },
-})
-const mkRes = () => {
-  const r = { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v }, end(b) { this.body = b ?? '' } }
-  return r
-}
+import { mountApiForTest } from './conn-test-helper.mjs'
 
 test('audit: sameSite 收紧——same-site 403，same-origin/无头放行', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { Store } = await import(core + 'store.js')
   const { PrefsStore } = await import(core + 'prefs.js')
   const store = new Store({ path: join(mkdtempSync(join(tmpdir(), 'rnd-audit-api-')), 's.json') })
@@ -197,19 +189,14 @@ test('audit: sameSite 收紧——same-site 403，same-origin/无头放行', asy
     configSources: [], timezone: '', readerPageSize: 50, digestsDir: mkdtempSync(join(tmpdir(), 'rnd-audit-dg-')),
     runDigest: async () => {},
   }
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const status = regs.find((r) => r.path === '/dsh-rss-news-daily/api/status')?.handler
-  assert.ok(status)
+  const call = await mountApiForTest(deps)
   for (const [site, want] of [['same-site', 403], ['cross-site', 403], ['same-origin', 200], ['', 200]]) {
-    const res = mkRes()
-    await status(mkReq('GET', '/dsh-rss-news-daily/api/status', undefined, { 'sec-fetch-site': site }), res)
+    const res = await call('GET', '/status', undefined, { 'sec-fetch-site': site })
     assert.equal(res.statusCode, want, `sec-fetch-site=${JSON.stringify(site)}`)
   }
 })
 
 test('audit: /api/briefs day/type 白名单、/api/digest day 白名单', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { Store } = await import(core + 'store.js')
   const { PrefsStore } = await import(core + 'prefs.js')
   const store = new Store({ path: join(mkdtempSync(join(tmpdir(), 'rnd-audit-bf-')), 's.json') })
@@ -220,26 +207,18 @@ test('audit: /api/briefs day/type 白名单、/api/digest day 白名单', async 
     prefs: new PrefsStore(join(mkdtempSync(join(tmpdir(), 'rnd-audit-p2-')), 'p.json')),
     svc: {}, configSources: [], timezone: '', readerPageSize: 50, digestsDir, runDigest: async () => {},
   }
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const briefs = regs.find((r) => r.path === '/dsh-rss-news-daily/api/briefs')?.handler
-  const digest = regs.find((r) => r.path === '/dsh-rss-news-daily/api/digest')?.handler
-  let res = mkRes()
-  await briefs(mkReq('GET', '/dsh-rss-news-daily/api/briefs?day=../../x'), res)
+  const call = await mountApiForTest(deps)
+  let res = await call('GET', '/briefs?day=../../x')
   assert.equal(res.statusCode, 400)
-  res = mkRes()
-  await briefs(mkReq('GET', '/dsh-rss-news-daily/api/briefs?type=../../evil'), res)
+  res = await call('GET', '/briefs?type=../../evil')
   assert.equal(res.statusCode, 400)
-  res = mkRes()
-  await digest(mkReq('GET', '/dsh-rss-news-daily/api/digest/..%2F..%2Fetc'), res)
-  assert.equal(res.statusCode, 404, 'non-day path rejected outright')
-  res = mkRes()
-  await briefs(mkReq('GET', '/dsh-rss-news-daily/api/briefs?day=2026-11-18'), res)
+  res = await call('GET', '/digest?day=..%2F..%2Fetc')
+  assert.equal(res.statusCode, 404, 'non-day rejected outright')
+  res = await call('GET', '/briefs?day=2026-11-18')
   assert.equal(res.statusCode, 404, 'valid day with no file → clean 404')
 })
 
 test('audit: /api/restore 非 .zip 拒绝、/api/import 非 .ndjson 拒绝', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { SqliteStore } = await import(core + 'sqlite-store.js')
   const { PrefsStore } = await import(core + 'prefs.js')
   const dir = mkdtempSync(join(tmpdir(), 'rnd-audit-rt-'))
@@ -251,16 +230,11 @@ test('audit: /api/restore 非 .zip 拒绝、/api/import 非 .ndjson 拒绝', asy
     svc: {}, configSources: [], timezone: '', readerPageSize: 50, digestsDir: join(dir, 'digests'),
     runDigest: async () => {},
   }
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const restore = regs.find((r) => r.path === '/dsh-rss-news-daily/api/restore')?.handler
-  const imp = regs.find((r) => r.path === '/dsh-rss-news-daily/api/import')?.handler
-  let res = mkRes()
-  await restore(mkReq('POST', '/dsh-rss-news-daily/api/restore', { path: '/tmp/anything.txt' }), res)
+  const call = await mountApiForTest(deps)
+  let res = await call('POST', '/restore', { path: '/tmp/anything.txt' })
   assert.equal(res.statusCode, 400)
   assert.match(JSON.parse(res.body).error, /\.zip/)
-  res = mkRes()
-  await imp(mkReq('POST', '/dsh-rss-news-daily/api/import', { path: '/etc/passwd' }), res)
+  res = await call('POST', '/import', { path: '/etc/passwd' })
   assert.equal(res.statusCode, 400)
   assert.match(JSON.parse(res.body).error, /ndjson/)
 })

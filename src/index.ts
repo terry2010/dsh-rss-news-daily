@@ -37,7 +37,8 @@ import type { FeedItem, FetchCycleResult } from './core/types.js'
 import { inBlocklist, isShortLead, leadKey, truncateCodePoints } from './core/parser.js'
 import { listTopics, newTopicId, queryTopicCandidatesA, runTopicPipeline, topicKeyOf, upsertTopicMeta } from './topic-pipeline.js'
 import type { TopicMeta, TopicParams } from './topic-pipeline.js'
-import { mountApi } from './api.js'
+import { mountStatic } from './api.js'
+import { injectConnApi } from './conn-api.js'
 import { parseTune } from './core/tune.js'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -1453,40 +1454,44 @@ export function apply(ctx: Context, config: ConfigType) {
     directoryPickerSvc = (c as unknown as { directoryPicker?: typeof directoryPickerSvc }).directoryPicker
     if (directoryPickerSvc) log.info(`directoryPicker service available: ${directoryPickerSvc.capability?.().kind ?? 'unknown'}`)
   })
+  // JSON API 全走 connection.fetch 认证路由（owner-only）；webServer 只剩静态页面。
+  // deps 与注入顺序无关——store/prefs/svc 全是 apply 作用域已就绪的引用。
+  const apiDeps = {
+    store,
+    prefs,
+    svc,
+    configSources: config.sources,
+    timezone: config.timezone,
+    readerPageSize: config.readerPageSize,
+    digestsDir: join(dataDir, 'digests'),
+    runDigest: digestNow,
+    getLlm: () => llmRuntime,
+    getSettings: getSettingsSvc,
+    getDirectoryPicker: () => directoryPickerSvc,
+    configLlm: { provider: config.llm.provider, model: config.llm.model },
+    configSchedule: {
+      digestTimes: config.schedule.digestTimes.length ? config.schedule.digestTimes : [config.dailyTime],
+      fetchTimes: config.schedule.fetchTimes,
+    },
+    devlogDir,
+    probeLlmEffort: kickEffortProbe, // /api/llm 保存后复探：新路由可能换了推理模型
+    briefDefaults: {
+      enabled: prefs.get().digestOpts?.hourlyBrief ?? config.fetch.hourlyBrief,
+      minScore: config.fetch.hourlyMinScore,
+    },
+    onApiHit: () => { uiActive.apiAt = Date.now() },
+    onGesture: () => { uiActive.gestureAt = Date.now() },
+    listViews: () => sourceHub?.listViews() ?? [],
+    bootMark,
+  }
+  injectConnApi(ctx, apiDeps)
   ctx.inject(['webServer'], (c) => {
     bootMark('webServer service injected')
     const ws = (c as unknown as { webServer?: { getOrigin?: () => string } }).webServer
     if (ws) {
       wsGetOrigin = typeof ws.getOrigin === 'function' ? () => ws.getOrigin!() : undefined
-      disposers.push(mountApi(ws as Parameters<typeof mountApi>[0], {
-        store,
-        prefs,
-        svc,
-        configSources: config.sources,
-        timezone: config.timezone,
-        readerPageSize: config.readerPageSize,
-        digestsDir: join(dataDir, 'digests'),
-        runDigest: digestNow,
-        getLlm: () => llmRuntime,
-        getSettings: getSettingsSvc,
-        getDirectoryPicker: () => directoryPickerSvc,
-        configLlm: { provider: config.llm.provider, model: config.llm.model },
-        configSchedule: {
-          digestTimes: config.schedule.digestTimes.length ? config.schedule.digestTimes : [config.dailyTime],
-          fetchTimes: config.schedule.fetchTimes,
-        },
-        devlogDir,
-        probeLlmEffort: kickEffortProbe, // /api/llm 保存后复探：新路由可能换了推理模型
-        briefDefaults: {
-          enabled: prefs.get().digestOpts?.hourlyBrief ?? config.fetch.hourlyBrief,
-          minScore: config.fetch.hourlyMinScore,
-        },
-        onApiHit: () => { uiActive.apiAt = Date.now() },
-        onGesture: () => { uiActive.gestureAt = Date.now() },
-        listViews: () => sourceHub?.listViews() ?? [],
-        bootMark,
-      }))
-      bootMark('mountApi registered')
+      disposers.push(mountStatic(ws as Parameters<typeof mountStatic>[0], apiDeps))
+      bootMark('static reader mounted')
       log.info('reader mounted at /dsh-rss-news-daily/')
     }
   })

@@ -8,7 +8,7 @@ const RSS = `<?xml version="1.0"?><rss version="2.0"><channel><title>Retry feed<
 <item><title>English astronomy headline</title><link>https://news.example/item-1</link><guid>retry-item-1</guid><description>English astronomy summary with enough additional words here to comfortably exceed the short-content threshold</description></item>
 </channel></rss>`
 const req = (method, url, body) => ({
-  method, url, headers: {},
+  method, url, headers: {}, _body: body,
   on(event, callback) {
     if (event === 'data' && body !== undefined) callback(Buffer.from(JSON.stringify(body)))
     if (event === 'end') setImmediate(callback)
@@ -69,9 +69,26 @@ test('单源重试显示进度并走自动翻译，翻译完成后恢复空闲�
     tools: { register: () => { toolsReady(); return () => {} } },
     timeout: () => () => {},
     interval: () => () => {},
+    effect: (fn) => { fn(); return () => {} },
     inject(names, callback) {
       if (names[0] === 'llm') callback({ llm })
       if (names[0] === 'webServer') callback({ webServer: { register: (entry) => { registrations.push(entry); return () => {} } } })
+      if (names[0] === 'connection') callback({ effect: (fn) => { fn(); return () => {} }, connection: { fetch: { register: (route) => {
+        registrations.push({
+          path: route.path,
+          handler: async (lreq, lres) => {
+            const bodyText = lreq._body !== undefined ? JSON.stringify(lreq._body) : undefined
+            const headers = {}
+            if (bodyText !== undefined) headers['content-type'] = 'application/json'
+            const request = new Request(`http://conn${lreq.url}`, { method: lreq.method, headers, body: bodyText })
+            const response = await route.fetch(request)
+            lres.statusCode = response.status
+            response.headers.forEach((v, k) => lres.setHeader(k, v))
+            lres.end(await response.text())
+          },
+        })
+        return async () => {}
+      } } } })
     },
   }
   const config = Config({
@@ -83,16 +100,14 @@ test('单源重试显示进度并走自动翻译，翻译完成后恢复空闲�
   try {
     await ready
     const route = (path) => registrations.find((entry) => entry.path === path)?.handler
-    const patch = route('/dsh-rss-news-daily/api/sources')
-      ? registrations.find((entry) => entry.kind === 'prefix' && entry.path === '/dsh-rss-news-daily/api/sources').handler
-      : undefined
+    const patch = route('/api/rss-news-daily/sources')
     assert.equal(typeof patch, 'function')
     const patchRes = res()
-    const patchPromise = patch(req('PATCH', `/dsh-rss-news-daily/api/sources/${encodeURIComponent(feedUrl)}`, { action: 'retry' }), patchRes)
+    const patchPromise = patch(req('POST', '/api/rss-news-daily/sources', { action: 'retry', id: feedUrl }), patchRes)
 
     await feedStarted
     const progressRes = res()
-    await route('/dsh-rss-news-daily/api/fetch-progress')(req('GET', '/dsh-rss-news-daily/api/fetch-progress'), progressRes)
+    await route('/api/rss-news-daily/fetch-progress')(req('GET', '/api/rss-news-daily/fetch-progress'), progressRes)
     const progress = json(progressRes)
     assert.equal(progress.running, true)
     assert.equal(progress.current, feedUrl)
@@ -102,7 +117,7 @@ test('单源重试显示进度并走自动翻译，翻译完成后恢复空闲�
     const waitIdle = async () => {
       for (let i = 0; i < 200; i++) {
         const pr = res()
-        await route('/dsh-rss-news-daily/api/fetch-progress')(req('GET', '/dsh-rss-news-daily/api/fetch-progress'), pr)
+        await route('/api/rss-news-daily/fetch-progress')(req('GET', '/api/rss-news-daily/fetch-progress'), pr)
         if (!json(pr).running) return
         await new Promise((r2) => setTimeout(r2, 25))
       }
@@ -111,15 +126,15 @@ test('单源重试显示进度并走自动翻译，翻译完成后恢复空闲�
     await waitIdle()
 
     const itemsRes = res()
-    await route('/dsh-rss-news-daily/api/items')(req('GET', '/dsh-rss-news-daily/api/items'), itemsRes)
+    await route('/api/rss-news-daily/items')(req('GET', '/api/rss-news-daily/items'), itemsRes)
     const item = json(itemsRes).items[0]
     assert.equal(item.state.translation, '天文学标题\n\n天文学摘要')
 
     const doneRes = res()
-    await route('/dsh-rss-news-daily/api/fetch-progress')(req('GET', '/dsh-rss-news-daily/api/fetch-progress'), doneRes)
+    await route('/api/rss-news-daily/fetch-progress')(req('GET', '/api/rss-news-daily/fetch-progress'), doneRes)
     assert.equal(json(doneRes).running, false)
     const statusRes = res()
-    await route('/dsh-rss-news-daily/api/status')(req('GET', '/dsh-rss-news-daily/api/status'), statusRes)
+    await route('/api/rss-news-daily/status')(req('GET', '/api/rss-news-daily/status'), statusRes)
     assert.equal(json(statusRes).lastAdded, 1)
 
     feedBody = RSS.replace('retry-item-1', 'retry-item-2')
@@ -129,27 +144,27 @@ test('单源重试显示进度并走自动翻译，翻译完成后恢复空闲�
     blockTranslation = true
     const translating = waitForTranslation()
     const retryRes2 = res()
-    const retryPromise2 = patch(req('PATCH', `/dsh-rss-news-daily/api/sources/${encodeURIComponent(feedUrl)}`, { action: 'retry' }), retryRes2)
+    const retryPromise2 = patch(req('POST', '/api/rss-news-daily/sources', { action: 'retry', id: feedUrl }), retryRes2)
     await feedStarted
     releaseFeed()
     await translating
     const translatingRes = res()
-    await route('/dsh-rss-news-daily/api/fetch-progress')(req('GET', '/dsh-rss-news-daily/api/fetch-progress'), translatingRes)
+    await route('/api/rss-news-daily/fetch-progress')(req('GET', '/api/rss-news-daily/fetch-progress'), translatingRes)
     assert.equal(json(translatingRes).stage, 'translate')
     const cancelRes = res()
-    await route('/dsh-rss-news-daily/api/fetch-cancel')(req('POST', '/dsh-rss-news-daily/api/fetch-cancel', {}), cancelRes)
+    await route('/api/rss-news-daily/fetch-cancel')(req('POST', '/api/rss-news-daily/fetch-cancel', {}), cancelRes)
     assert.equal(json(cancelRes).ok, true)
     await retryPromise2 // PATCH 早已返回；取消效果要等后台循环收尾
     assert.equal(retryRes2.statusCode, 200)
     await waitIdle()
     blockTranslation = false
     const finalItemsRes = res()
-    await route('/dsh-rss-news-daily/api/items')(req('GET', '/dsh-rss-news-daily/api/items'), finalItemsRes)
+    await route('/api/rss-news-daily/items')(req('GET', '/api/rss-news-daily/items'), finalItemsRes)
     const cancelledItem = json(finalItemsRes).items.find((entry) => entry.id === 'retry-item-2')
     assert.ok(cancelledItem)
     assert.equal(cancelledItem.state.translation, undefined)
     const cancelledDoneRes = res()
-    await route('/dsh-rss-news-daily/api/fetch-progress')(req('GET', '/dsh-rss-news-daily/api/fetch-progress'), cancelledDoneRes)
+    await route('/api/rss-news-daily/fetch-progress')(req('GET', '/api/rss-news-daily/fetch-progress'), cancelledDoneRes)
     assert.equal(json(cancelledDoneRes).running, false)
   } finally {
     dispose()
@@ -194,9 +209,26 @@ test('翻译 LLM 挂起不返回 → llm.timeoutMs 超时释放抓取循环，�
     tools: { register: () => { toolsReady(); return () => {} } },
     timeout: () => () => {},
     interval: () => () => {},
+    effect: (fn) => { fn(); return () => {} },
     inject(names, callback) {
       if (names[0] === 'llm') callback({ llm })
       if (names[0] === 'webServer') callback({ webServer: { register: (entry) => { registrations.push(entry); return () => {} } } })
+      if (names[0] === 'connection') callback({ effect: (fn) => { fn(); return () => {} }, connection: { fetch: { register: (route) => {
+        registrations.push({
+          path: route.path,
+          handler: async (lreq, lres) => {
+            const bodyText = lreq._body !== undefined ? JSON.stringify(lreq._body) : undefined
+            const headers = {}
+            if (bodyText !== undefined) headers['content-type'] = 'application/json'
+            const request = new Request(`http://conn${lreq.url}`, { method: lreq.method, headers, body: bodyText })
+            const response = await route.fetch(request)
+            lres.statusCode = response.status
+            response.headers.forEach((v, k) => lres.setHeader(k, v))
+            lres.end(await response.text())
+          },
+        })
+        return async () => {}
+      } } } })
     },
   }
   const config = Config({
@@ -211,17 +243,17 @@ test('翻译 LLM 挂起不返回 → llm.timeoutMs 超时释放抓取循环，�
   try {
     await ready
     const route = (path, kind) => registrations.find((entry) => entry.path === path && (kind === undefined || entry.kind === kind))?.handler
-    const patch = route('/dsh-rss-news-daily/api/sources', 'prefix')
+    const patch = route('/api/rss-news-daily/sources')
     const patchRes = res()
     const started = Date.now()
-    const patchPromise = patch(req('PATCH', `/dsh-rss-news-daily/api/sources/${encodeURIComponent(feedUrl)}`, { action: 'retry' }), patchRes)
+    const patchPromise = patch(req('POST', '/api/rss-news-daily/sources', { action: 'retry', id: feedUrl }), patchRes)
     // llm.timeoutMs=5000：PATCH 异步立即返回，整条链路必须自行恢复——轮询到空闲
     await patchPromise
     assert.equal(patchRes.statusCode, 200)
     let sawBusy = false
     for (let i = 0; i < 150; i++) {
       const pr = res()
-      await route('/dsh-rss-news-daily/api/fetch-progress')(req('GET', '/dsh-rss-news-daily/api/fetch-progress'), pr)
+      await route('/api/rss-news-daily/fetch-progress')(req('GET', '/api/rss-news-daily/fetch-progress'), pr)
       const prog = json(pr)
       if (prog.running || prog.queued || prog.taskWaiting) sawBusy = true
       else if (sawBusy) break // 先等到任务忙（排水有一拍延迟），再等到全部空闲
@@ -233,13 +265,13 @@ test('翻译 LLM 挂起不返回 → llm.timeoutMs 超时释放抓取循环，�
     assert.equal(llmSignalAborted, true) // 超时信号确实中止了挂起的 LLM 流
 
     const itemsRes = res()
-    await route('/dsh-rss-news-daily/api/items')(req('GET', '/dsh-rss-news-daily/api/items'), itemsRes)
+    await route('/api/rss-news-daily/items')(req('GET', '/api/rss-news-daily/items'), itemsRes)
     const item = json(itemsRes).items[0]
     assert.equal(item.state.translation, undefined)
     assert.ok(item.state.translationError, 'timed-out translation should record translationError')
 
     const progRes = res()
-    await route('/dsh-rss-news-daily/api/fetch-progress')(req('GET', '/dsh-rss-news-daily/api/fetch-progress'), progRes)
+    await route('/api/rss-news-daily/fetch-progress')(req('GET', '/api/rss-news-daily/fetch-progress'), progRes)
     assert.equal(json(progRes).running, false) // 锁释放：下一轮定时抓取能正常进入
   } finally {
     clearInterval(keepAlive)
