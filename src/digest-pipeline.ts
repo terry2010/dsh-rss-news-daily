@@ -43,6 +43,8 @@ export interface DigestPipelineOptions {
   rescoreMissing?: boolean
   /** 翻译用 LLM client（translateLlm 路由）；存在时对英文条目生成中英对照译文 */
   translateClient?: LlmClient
+  /** 自动翻译只译标题（prefs.translateTitleOnly 透传）：译文存单行译题，摘要译文不进 LLM */
+  translateTitleOnly?: boolean
   /** 每完成一条回调（done, total, stage）——stage: cluster/score/summaries/translate/finishing，进度上报用；阶段入口先发 (0,N,stage) 让 ETA 立即可算 */
   onItemDone?: (done: number, total: number, stage?: string) => void
   /** LLM maxTokens（config 透传，不再用 summarizer 内算值） */
@@ -113,7 +115,7 @@ export function textLooksForeign(text: string): boolean {
 export const MAX_TRANSLATE_RETRIES = 3
 
 /** 逐条翻译：外文条目调翻译模型写 state.translation（'标题\n\n正文'），日报渲染中英对照。 */
-async function translateItems(items: FeedItem[], client: LlmClient, opts: Partial<Pick<DigestPipelineOptions, 'summaryConcurrency' | 'llmTimeoutMs' | 'signal' | 'onItemDone' | 'log'>>): Promise<void> {
+async function translateItems(items: FeedItem[], client: LlmClient, opts: Partial<Pick<DigestPipelineOptions, 'summaryConcurrency' | 'llmTimeoutMs' | 'signal' | 'onItemDone' | 'log' | 'translateTitleOnly'>>): Promise<void> {
   const targets = items.filter((i) => textLooksForeign(i.title + (i.summary || '')) && (i.state.translationRetries ?? 0) < MAX_TRANSLATE_RETRIES)
   const queue = [...targets]
   let done = 0
@@ -127,7 +129,16 @@ async function translateItems(items: FeedItem[], client: LlmClient, opts: Partia
       const item = queue.shift()
       if (!item) return
       try {
-        const text = await client.generateText({
+        // translateTitleOnly（prefs 透传）：只译题——入/出 token 各砍 ~70%/90%；译文存单行
+        const text = await client.generateText(opts.translateTitleOnly ? {
+          system: '你是翻译助手。把给定新闻标题翻译成简体中文。只输出译题一行，不要解释。',
+          prompt: `标题：${item.title}`,
+          maxTokens: 256,
+          reasoningEffort: 'off',
+          purpose: 'translate',
+          signal: opts.signal,
+          timeoutMs: opts.llmTimeoutMs ?? 30_000,
+        } : {
           system: '你是翻译助手。把给定新闻标题和摘要翻译成简体中文，严格按此格式输出两行：\n标题：<译题>\n正文：<译文>\n只输出译文，不要解释。',
           prompt: `标题：${item.title}\n\n正文：${item.summary || item.title}`,
           maxTokens: 2048, // 推理模型 reasoning 计入输出预算——1200 曾被思考吃光产出空回复
@@ -136,8 +147,12 @@ async function translateItems(items: FeedItem[], client: LlmClient, opts: Partia
           signal: opts.signal,
           timeoutMs: opts.llmTimeoutMs ?? 30_000,
         })
-        const m = text.match(/标题：\s*([^\n]+)\n+(?:[\s\S]*?)正文：\s*([\s\S]+)/)
-        item.state.translation = m ? `${m[1].trim()}\n\n${m[2].trim()}` : text.trim()
+        if (opts.translateTitleOnly) {
+          item.state.translation = (text.split('\n').find((l) => l.trim()) ?? text.trim()).replace(/^标题[:：]\s*/, '').trim()
+        } else {
+          const m = text.match(/标题：\s*([^\n]+)\n+(?:[\s\S]*?)正文：\s*([\s\S]+)/)
+          item.state.translation = m ? `${m[1].trim()}\n\n${m[2].trim()}` : text.trim()
+        }
         delete item.state.translationError
         delete item.state.translationRetries // 成功即重置——此前满限的条目（换模型后）可重新进入自动翻译
         systemicStreak = 0; failStreak = 0
@@ -290,6 +305,8 @@ export async function appendHourlyBrief(opts: {
   noTranslate?: boolean
   /** 「自动翻译」总开关关闭时跳过翻译步——与 noTranslate 同为闸门但不打「高峰·未译」标 */
   skipTranslate?: boolean
+  /** 自动翻译只译标题（prefs.translateTitleOnly 透传）——摘要译文不进 LLM */
+  translateTitleOnly?: boolean
   /** 高峰快报：llmScore 未评出的条目用启发式 score×8 兜底入选（高峰不跑评分，等低峰补评） */
   heuristicScores?: boolean
   /** 槽位任务用：同刻已有快报节（峰内生成的正式节）则不重写——连概括/翻译调用一并省掉 */

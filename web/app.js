@@ -295,7 +295,7 @@ function itemHtml(i) {
         const cjk = (t.match(/[\u4e00-\u9fff]/g) || []).length
         if (cjk * 2 > t.replace(/\s/g, '').length) return ''
         if (state.translating === i.id) return ' <button disabled title="翻译中">翻译中…</button>'
-        if (st.translation) return ` <button data-act="translate" data-id="${esc(i.id)}" title="重新翻译">重译</button>${state.tlHidden?.has(i.id) ? ` <button data-act="showtl" data-id="${esc(i.id)}" title="显示译文">显示翻译</button>` : ` <button data-act="hidetl" data-id="${esc(i.id)}" title="隐藏译文">隐藏翻译</button>`}`
+        if (st.translation) { const only = !st.translation.includes('\n'); return ` <button data-act="translate" data-id="${esc(i.id)}" title="${only ? '已有译题——补译摘要' : '重新翻译'}">${only ? '补译' : '重译'}</button>${state.tlHidden?.has(i.id) ? ` <button data-act="showtl" data-id="${esc(i.id)}" title="显示译文">显示翻译</button>` : ` <button data-act="hidetl" data-id="${esc(i.id)}" title="隐藏译文">隐藏翻译</button>`}` }
         return ` <button data-act="translate" data-id="${esc(i.id)}" title="翻译成中文">译</button>`
       })()}</div>
       ${(() => { if (st.stubLead) return ''; const lead = (i.aiSummary || i.summary || '').replace(LEAD_STUB, '').trim(); return lead ? `<div class="item-lead">${esc(lead.slice(0, 140))}</div>` : '' })()}
@@ -529,6 +529,10 @@ $('#btnPickBackupDir').addEventListener('click', async () => {
 $('#autoTranslate').addEventListener('change', async (e) => {
   $('#autoTlWarn').hidden = !e.target.checked
   try { const r = await post('/prefs', { autoTranslate: e.target.checked }); state.prefs = r.prefs || state.prefs; toast(e.target.checked ? '已开启自动翻译' : '已关闭自动翻译') }
+  catch (err) { toast(`保存失败: ${err.message}`) }
+})
+$('#tlTitleOnly').addEventListener('change', async (e) => {
+  try { const r = await post('/prefs', { translateTitleOnly: e.target.checked }); state.prefs = r.prefs || state.prefs; toast(e.target.checked ? '自动翻译将只译标题' : '自动翻译恢复标题+摘要') }
   catch (err) { toast(`保存失败: ${err.message}`) }
 })
 
@@ -2155,6 +2159,7 @@ async function loadLlm() {
     loadLoopGuard()
     loadBackup()
     $('#autoTranslate').checked = !!state.prefs?.autoTranslate
+    $('#tlTitleOnly').checked = !!state.prefs?.translateTitleOnly
     $('#autoTlWarn').hidden = !$('#autoTranslate').checked
   } catch (e) { $('#llmInfo').textContent = `模型信息不可用: ${esc(e.message)}` }
 }

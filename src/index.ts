@@ -384,6 +384,7 @@ export function apply(ctx: Context, config: ConfigType) {
       translateClient: briefTlClient,
       noTranslate: opts?.noTranslate,
       skipTranslate: !autoTl,
+      translateTitleOnly: prefs.get().translateTitleOnly === true,
       heuristicScores: opts?.heuristicScores,
       summaryConcurrency: prefs.get().digestOpts?.summaryConcurrency ?? config.summary.concurrency,
       signal,
@@ -498,6 +499,7 @@ export function apply(ctx: Context, config: ConfigType) {
     if (!prefs.get().autoTranslate || !llmRuntime) return
     const streams = streamIds()
     const noTr = flagOff('translate')
+    const titleOnly = prefs.get().translateTitleOnly === true // 「只译标题」开关——摘要译文不进 LLM
     // llmScore!=null 门槛：AI 评分都没轮到的条目（规则负分/dupOf/截断/score=false 源）不自动翻——
     // 翻译预算跟随 AI 注意力，未评条目留阅读器手动「译」；调用方先 scoreItems 再 translateFresh
     const fresh = store.items.filter((i) => i.fetchedAt >= cycleStart && (!opts?.until || i.fetchedAt <= opts.until) && !i.state.hidden && !i.state.translation && !i.aiSummary && i.llmScore != null && !streams.has(i.sourceId) && !noTr.has(i.sourceId) && isForeign(i))
@@ -518,7 +520,7 @@ export function apply(ctx: Context, config: ConfigType) {
         break
       }
       if (peakNow()) { markPeakDefer(cycleStart); break } // 进峰即停：未译条目由积压/低峰补跑接走
-      try { await translateItemCore(it, signal); systemicStreak = 0; failStreak = 0 }
+      try { await translateItemCore(it, signal, titleOnly ? 'title' : 'full'); systemicStreak = 0; failStreak = 0 }
       catch (e) {
         if (signal?.aborted) break
         lastFail = e instanceof Error ? e.message : String(e)
@@ -793,9 +795,28 @@ export function apply(ctx: Context, config: ConfigType) {
   // 调度 mkCycle 的 running 锁随之卡死，后续每轮定时抓取全部跳过（生产曾停摆 11 小时）。
   // 超时经 timeoutMs 字段由 client 在拿到并发槽位后按次生效——排队等锁不消耗超时预算。
   // 翻译核心：标签协议解析 → 统一存 '标题\n\n正文'；标签缺失回退原样
-  const translateItemCore = async (item: { id: string; title: string; summary?: string; state: { translation?: string; translationError?: string; translationRetries?: number } }, signal?: AbortSignal) => {
+  // mode: 'title'=只译题（自动翻译省 token 档）；'body'=只译正文（手动补译：已有译题升级全译）；
+  //       'full'=标题+正文（手动「译」/「重译」默认）
+  const translateItemCore = async (item: { id: string; title: string; summary?: string; state: { translation?: string; translationError?: string; translationRetries?: number } }, signal?: AbortSignal, mode: 'title' | 'body' | 'full' = 'full') => {
     const client = new DshLlmClient(llmRuntime!, pickTranslateRoute(), log, 'translate')
-    const text = await client.generateText({
+    // title（prefs.translateTitleOnly）：只译题——入/出 token 各砍 ~70%/90%；译文存单行译题（zhTitleOf 取首行天然兼容）
+    const text = await client.generateText(mode === 'title' ? {
+      system: '你是翻译助手。把给定新闻标题翻译成简体中文。只输出译题一行，不要解释。',
+      prompt: `标题：${item.title}`,
+      maxTokens: Math.min(config.llm.maxTokens, 256), // 译题输出很短；小预算顺带防推理路由长尾
+      reasoningEffort: 'off',
+      signal,
+      timeoutMs: config.llm.timeoutMs,
+      purpose: 'translate',
+    } : mode === 'body' ? {
+      system: '你是翻译助手。把给定新闻摘要翻译成简体中文。只输出译文，不要解释。',
+      prompt: `正文：${item.summary || item.title}`,
+      maxTokens: config.llm.maxTokens,
+      reasoningEffort: 'off',
+      signal,
+      timeoutMs: config.llm.timeoutMs,
+      purpose: 'translate',
+    } : {
       system: '你是翻译助手。把给定新闻标题和摘要翻译成简体中文，严格按此格式输出两行：\n标题：<译题>\n正文：<译文>\n只输出译文，不要解释。',
       prompt: `标题：${item.title}\n\n正文：${item.summary || item.title}`,
       maxTokens: config.llm.maxTokens, // 推理模型 reasoning 计入输出预算——1200 曾被思考吃光产出空回复
@@ -805,8 +826,18 @@ export function apply(ctx: Context, config: ConfigType) {
       purpose: 'translate',
     })
     addTokens('translate', client.usage) // 每条独立 client——usage 即本条用量
-    const m = text.match(/标题：\s*([^\n]+)\n+(?:[\s\S]*?)正文：\s*([\s\S]+)/)
-    item.state.translation = m ? `${m[1].trim()}\n\n${m[2].trim()}` : text.trim()
+    if (mode === 'title') {
+      // 取首个非空行，剥掉模型可能带回来的「标题：」前缀——单行存储即完成
+      item.state.translation = (text.split('\n').find((l) => l.trim()) ?? text.trim()).replace(/^标题[:：]\s*/, '').trim()
+    } else if (mode === 'body') {
+      // 只译正文：保留已有首行译题，拼回 '译题\n\n正文'——译题不重复调用（省一次 in/out）
+      const body = (text.split('\n').filter((l) => l.trim()).join('\n') || text.trim()).replace(/^正文[:：]\s*/, '').trim()
+      const head = (item.state.translation || '').split('\n')[0]?.trim() || ''
+      item.state.translation = head ? `${head}\n\n${body}` : body
+    } else {
+      const m = text.match(/标题：\s*([^\n]+)\n+(?:[\s\S]*?)正文：\s*([\s\S]+)/)
+      item.state.translation = m ? `${m[1].trim()}\n\n${m[2].trim()}` : text.trim()
+    }
     delete item.state.translationError // 成功后清掉历史失败标记（换模型重试成功后不再误报失败）
     delete item.state.translationRetries // 成功即重置失败计数——此前满限的条目可重新进入自动翻译
   }
@@ -872,7 +903,9 @@ export function apply(ctx: Context, config: ConfigType) {
       const item = (store as { getItem?: (id: string) => FeedItem | undefined }).getItem?.(id) ?? store.items.find((i) => i.id === id)
       if (!item) return { ok: false, error: 'item not found' }
       if (!llmRuntime) return { ok: false, error: 'LLM 不可用' }
-      await translateItemCore(item)
+      // 手动「译」：已有单行译题（titleOnly 产物）→ 只补译正文；无译文或全文已译 → 全文（重）译
+      const tr = (item.state.translation || '').trim()
+      await translateItemCore(item, undefined, tr && !tr.includes('\n') ? 'body' : 'full')
       await store.save()
       return { ok: true, translation: item.state.translation }
     },
@@ -1284,6 +1317,7 @@ export function apply(ctx: Context, config: ConfigType) {
     // 每次 digest 现组 client：UI 换模型后下次立即生效（resolution 缓存在 client 实例上）
     llmClient: llmRuntime ? new DshLlmClient(llmRuntime, pickRoute(), log, 'digest') : undefined,
     translateClient: llmRuntime ? new DshLlmClient(llmRuntime, pickTranslateRoute(), log, 'digest-translate') : undefined,
+    translateTitleOnly: prefs.get().translateTitleOnly === true,
     llmEnabled: config.llm.enabled,
     summaryEnabled: config.summary.enabled,
     summaryMaxItems: prefs.get().digestOpts?.summaryMaxItems ?? config.summary.maxItems,
