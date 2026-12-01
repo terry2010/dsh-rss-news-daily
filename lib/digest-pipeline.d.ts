@@ -34,6 +34,8 @@ export interface DigestPipelineOptions {
     rescoreMissing?: boolean;
     /** 翻译用 LLM client（translateLlm 路由）；存在时对英文条目生成中英对照译文 */
     translateClient?: LlmClient;
+    /** 自动翻译只译标题（prefs.translateTitleOnly 透传）：译文存单行译题，摘要译文不进 LLM */
+    translateTitleOnly?: boolean;
     /** 每完成一条回调（done, total, stage）——stage: cluster/score/summaries/translate/finishing，进度上报用；阶段入口先发 (0,N,stage) 让 ETA 立即可算 */
     onItemDone?: (done: number, total: number, stage?: string) => void;
     /** LLM maxTokens（config 透传，不再用 summarizer 内算值） */
@@ -109,6 +111,8 @@ export declare function appendHourlyBrief(opts: {
     noTranslate?: boolean;
     /** 「自动翻译」总开关关闭时跳过翻译步——与 noTranslate 同为闸门但不打「高峰·未译」标 */
     skipTranslate?: boolean;
+    /** 自动翻译只译标题（prefs.translateTitleOnly 透传）——摘要译文不进 LLM */
+    translateTitleOnly?: boolean;
     /** 高峰快报：llmScore 未评出的条目用启发式 score×8 兜底入选（高峰不跑评分，等低峰补评） */
     heuristicScores?: boolean;
     /** 槽位任务用：同刻已有快报节（峰内生成的正式节）则不重写——连概括/翻译调用一并省掉 */

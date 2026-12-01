@@ -24,6 +24,8 @@ export interface PrefsFile extends Prefs {
   proxyUrl?: string
   /** 抓取后自动翻译所有外文条目（按条调翻译模型，成本高） */
   autoTranslate?: boolean
+  /** 自动翻译只译标题（省 ~80% token：摘要译文不进 LLM；手动「译」仍出全文） */
+  translateTitleOnly?: boolean
   /** 工作区导航显示「新闻」入口（缺省=显示；false=隐藏 guide 条目） */
   showNavEntry?: boolean
   /** 用 dsh-loop-recover 过滤模型输出（缺省=装了自动开） */
@@ -100,6 +102,7 @@ export function normalizePrefs(value: unknown): PrefsFile {
       : undefined,
     proxyUrl: typeof r.proxyUrl === 'string' && r.proxyUrl ? r.proxyUrl : undefined,
     autoTranslate: r.autoTranslate === true ? true : undefined,
+    translateTitleOnly: r.translateTitleOnly === true ? true : undefined,
     showNavEntry: r.showNavEntry === false ? false : undefined,
     loopGuard: typeof r.loopGuard === 'boolean' ? (r.loopGuard as boolean) : undefined,
     devLog: r.devLog === true ? true : undefined,

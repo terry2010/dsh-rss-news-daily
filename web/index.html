@@ -272,6 +272,7 @@
           <label class="f" for="tlModel"><span class="f-lab">模型</span><select id="tlModel"><option value="">选择模型</option></select></label>
         </div>
         <label class="setting-check"><input type="checkbox" id="autoTranslate"> 自动翻译外文新闻（新抓取条目与快报入选条目）</label>
+        <label class="setting-check"><input type="checkbox" id="tlTitleOnly"> 只翻译标题（省约 80% token；列表不再显示中文摘要，手动「译」仍出全文）</label>
         <div id="autoTlWarn" class="settings-warning" hidden>开启后会调用模型翻译外文新闻；条目较多或用推理模型时用量会明显增加。</div>
         <div id="tlInfo" class="hist"></div>
       </div>

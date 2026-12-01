@@ -93,6 +93,14 @@ test('normalizePrefs: tokenPrice 按模型分档，负数/非数丢弃，全空�
   assert.equal(normalizePrefs({}).tokenPrice, undefined)
 })
 
+test('normalizePrefs: translateTitleOnly 布尔消毒', async () => {
+  const { normalizePrefs } = await import('../lib/core/prefs.js')
+  assert.equal(normalizePrefs({ translateTitleOnly: true }).translateTitleOnly, true)
+  assert.equal(normalizePrefs({ translateTitleOnly: false }).translateTitleOnly, undefined)
+  assert.equal(normalizePrefs({ translateTitleOnly: 'yes' }).translateTitleOnly, undefined)
+  assert.equal(normalizePrefs({}).translateTitleOnly, undefined)
+})
+
 // ---- /items sort 参数 ----
 
 const mkRes = () => ({ statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v }, end(b) { this.body = b ?? '' } })
