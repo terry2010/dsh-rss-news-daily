@@ -180,7 +180,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
 
   // ---- fetch-test/export：写操作改 POST，body 字段翻译回 legacy query 形状 ----
   reg('/fetch-test', ['POST'], async (request) => {
-    const parsed = JSON.parse(Buffer.from(await request.arrayBuffer()).toString('utf8') || '{}') as { url?: string; proxy?: boolean | string }
+    const reqBody = Buffer.from(await request.arrayBuffer())
+    const parsed = JSON.parse(reqBody.toString('utf8') || '{}') as { url?: string; proxy?: boolean | string }
     const qs = `url=${encodeURIComponent(String(parsed.url || ''))}&proxy=${parsed.proxy === true || parsed.proxy === '1' || parsed.proxy === 'true' ? '1' : ''}`
     return invoke(request, async (q, r) => {
       const u = new URL(q.url || '/', 'http://x').searchParams
@@ -190,7 +191,7 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
       const result = await deps.svc.testFetch!(url, pv === '1' || pv === 'true' ? true : undefined)
       r.statusCode = 200; r.setHeader('content-type', 'application/json; charset=utf-8')
       r.end(JSON.stringify({ ok: !('error' in result) || result.error === undefined, ...result }))
-    }, { url: `/api/fetch-test?${qs}` })
+    }, { url: `/api/fetch-test?${qs}`, body: reqBody })
   })
 
   // ---- 以下为原 mountApi 内联 handler，形状不变逐字搬迁 ----
@@ -492,7 +493,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
 
   // P7 导出/导入：NDJSON 流式 bundle + .db 快照（写操作统一 POST，kind/scope 由 body 翻回 query 形状）
   reg('/export', ['POST'], async (request) => {
-    const parsed = JSON.parse(Buffer.from(await request.arrayBuffer()).toString('utf8') || '{}') as { kind?: string; scope?: string }
+    const reqBody = Buffer.from(await request.arrayBuffer())
+    const parsed = JSON.parse(reqBody.toString('utf8') || '{}') as { kind?: string; scope?: string }
     const qs = `kind=${encodeURIComponent(parsed.kind || 'ndjson')}&scope=${encodeURIComponent(parsed.scope || 'all')}`
     return invoke(request, async (_q, r) => {
       const st = deps.store as { exportNdjson?: (f: string, d: string, s?: string) => Promise<number>; snapshot?: (f: string) => void }
@@ -506,7 +508,7 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
       if (kind === 'db') { st.snapshot!(file); r.statusCode = 200; r.end(JSON.stringify({ ok: true, file })); return }
       const n = await st.exportNdjson(file, deps.digestsDir, scope)
       r.statusCode = 200; r.end(JSON.stringify({ ok: true, file, items: n }))
-    }, { url: `/api/export?${qs}` })
+    }, { url: `/api/export?${qs}`, body: reqBody })
   })
 
   reg('/import', ['POST'], direct(async (q, r) => {
