@@ -103,30 +103,21 @@ test('normalizePrefs: translateTitleOnly 布尔消毒', async () => {
 
 // ---- /items sort 参数 ----
 
-const mkRes = () => ({ statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v }, end(b) { this.body = b ?? '' } })
-const mkReq = (method, url, body) => ({
-  method, url, headers: {},
-  on(ev, cb) { if (ev === 'data' && body !== undefined) cb(Buffer.from(JSON.stringify(body))); if (ev === 'end') setImmediate(cb) },
-})
-const findH = (regs, path) => regs.find((r) => r.path === path)?.handler
+import { mountApiForTest } from './conn-test-helper.mjs'
 
 test('api /items: sort=fetched 按抓取时间,默认按发布时间', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const st = await mkStore()
   // 同一条:publishedAt 老但 fetchedAt 新 vs publishedAt 新但 fetchedAt 老
   st.addItems([
     mkItem('oldPub', { publishedAt: '2026-01-01T00:00:00Z', fetchedAt: '2026-10-28T12:00:00Z' }),
     mkItem('newPub', { publishedAt: '2026-10-27T00:00:00Z', fetchedAt: '2026-10-27T08:00:00Z' }),
   ])
-  const regs = []; mountApi({ register: (o) => { regs.push(o); return () => {} } }, {
+  const call = await mountApiForTest({
     store: st, prefs: { get: () => ({}), set: async () => {} }, readerPageSize: 50,
   })
-  const items = findH(regs, '/dsh-rss-news-daily/api/items')
-  let res = mkRes()
-  await items(mkReq('GET', '/dsh-rss-news-daily/api/items'), res)
+  let res = await call('GET', '/items')
   assert.equal(JSON.parse(res.body).items[0].id, 'newPub') // published 序:newPub 在前
-  res = mkRes()
-  await items(mkReq('GET', '/dsh-rss-news-daily/api/items?sort=fetched'), res)
+  res = await call('GET', '/items?sort=fetched')
   assert.equal(JSON.parse(res.body).items[0].id, 'oldPub') // fetched 序:oldPub 在前
 })
 
@@ -163,16 +154,13 @@ test('scheduler: 轮询<5min 不挂 interval', async () => {
 // ---- /api/prefs POST 合并语义 ----
 
 test('api /prefs POST: 显式字段才落盘,undefined 不清已学权重', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { PrefsStore } = await import('../lib/core/prefs.js')
   const prefs = new PrefsStore(join(mkdtempSync(join(tmpdir(), 'rnd-pr-')), 'p.json'))
   prefs.save({ topics: { AI: 1.5 }, bannedKeywords: ['x'] })
-  const regs = []; mountApi({ register: (o) => { regs.push(o); return () => {} } }, {
+  const call = await mountApiForTest({
     store: await mkStore(), prefs, readerPageSize: 50,
   })
-  const h = findH(regs, '/dsh-rss-news-daily/api/prefs')
-  const res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/prefs', { autoTranslate: true }), res)
+  const res = await call('POST', '/prefs', { autoTranslate: true })
   const saved = prefs.get()
   assert.equal(saved.autoTranslate, true)
   assert.equal(saved.topics?.AI, 1.5) // 未提字段保留
@@ -180,16 +168,13 @@ test('api /prefs POST: 显式字段才落盘,undefined 不清已学权重', asyn
 })
 
 test('api /prefs POST: subscribedTopics=[] 显式清空(非保留)', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { PrefsStore } = await import('../lib/core/prefs.js')
   const prefs = new PrefsStore(join(mkdtempSync(join(tmpdir(), 'rnd-pr-')), 'p.json'))
   prefs.save({ subscribedTopics: ['AI', '财经'] })
-  const regs = []; mountApi({ register: (o) => { regs.push(o); return () => {} } }, {
+  const call = await mountApiForTest({
     store: await mkStore(), prefs, readerPageSize: 50,
   })
-  const h = findH(regs, '/dsh-rss-news-daily/api/prefs')
-  const res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/prefs', { subscribedTopics: [] }), res)
+  const res = await call('POST', '/prefs', { subscribedTopics: [] })
   assert.deepEqual(prefs.get().subscribedTopics, []) // 空数组=清空订阅=全部入池
 })
 
@@ -207,19 +192,15 @@ test('prefs: fontSize 消毒——限域 clamp、非数剔除、空对象=未设
 })
 
 test('api /prefs POST: fontSize 整体替换——global 覆盖清除分项,{} 清空', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { PrefsStore } = await import('../lib/core/prefs.js')
   const prefs = new PrefsStore(join(mkdtempSync(join(tmpdir(), 'rnd-pr-')), 'p.json'))
   prefs.save({ fontSize: { items: 1.2, digest: 0.9 } })
-  const regs = []; mountApi({ register: (o) => { regs.push(o); return () => {} } }, {
+  const call = await mountApiForTest({
     store: await mkStore(), prefs, readerPageSize: 50,
   })
-  const h = findH(regs, '/dsh-rss-news-daily/api/prefs')
-  let res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/prefs', { fontSize: { global: 1.3 } }), res)
+  let res = await call('POST', '/prefs', { fontSize: { global: 1.3 } })
   assert.deepEqual([prefs.get().fontSize.global, prefs.get().fontSize.items, prefs.get().fontSize.digest], [1.3, undefined, undefined]) // 设置页统一调→分项被清除
-  res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/prefs', { fontSize: {} }), res)
+  res = await call('POST', '/prefs', { fontSize: {} })
   assert.equal(prefs.get().fontSize, undefined) // 重置=清空
 })
 
@@ -259,19 +240,17 @@ test('prefs: contentBlocklist/stubLimits 消毒——去重/截断/清空', asyn
 })
 
 test('api /prefs POST: contentBlocklist 变更触发存量回扫', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { PrefsStore } = await import('../lib/core/prefs.js')
   const prefs = new PrefsStore(join(mkdtempSync(join(tmpdir(), 'rnd-bl-')), 'p.json'))
   let rescanned = 0
-  const regs = []; mountApi({ register: (o) => { regs.push(o); return () => {} } }, {
+  const call = await mountApiForTest({
     store: await mkStore(), prefs, readerPageSize: 50,
     svc: { rescanStubContent: async () => { rescanned++; return 2 } },
   })
-  const h = findH(regs, '/dsh-rss-news-daily/api/prefs')
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/prefs', { contentBlocklist: ['点击查看原文'] }), mkRes())
+  await call('POST', '/prefs', { contentBlocklist: ['点击查看原文'] })
   assert.deepEqual(prefs.get().contentBlocklist, ['点击查看原文'])
   assert.equal(rescanned, 1) // 名单字段给出→回扫一次
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/prefs', { stubLimits: { zh: 20 } }), mkRes())
+  await call('POST', '/prefs', { stubLimits: { zh: 20 } })
   assert.equal(rescanned, 1) // 只改阈值不回扫
   assert.deepEqual([prefs.get().stubLimits.zh, prefs.get().stubLimits.en], [20, undefined])
 })

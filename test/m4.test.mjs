@@ -52,6 +52,9 @@ test('parseTune: 叠加权重 clamp 到 [0.1,3]，空输入报错', async () => 
 
 // ---- api handlers ----
 
+import { mountApiForTest } from './conn-test-helper.mjs'
+
+// legacy 形状仅 serveStatic（webServer 静态面）测试沿用——JSON API 全走 conn surface
 const mkRes = () => {
   const r = { statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v }, end(b) { this.body = b ?? '' } }
   return r
@@ -76,47 +79,31 @@ const mkDeps = async () => {
   return { store, prefs, svc, configSources: [], timezone: '', readerPageSize: 50, digestsDir: mkdtempSync(join(tmpdir(), 'rnd-dg4-')), runDigest: async () => {} }
 }
 
-const findHandler = (regs, path) => regs.find((r) => r.path === path)?.handler
-/** prefix 路由查找（同名 exact+prefix 并存时按 kind 区分） */
-const findPrefix = (regs, path) => regs.find((r) => r.path === path && r.kind === 'prefix')?.handler
 
 test('api: mountApi 注册全部路由；/api/items 过滤 + /api/feedback 持久化', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
-  const regs = []
-  const ws = { register: (o) => { regs.push(o); return () => {} } }
-  mountApi(ws, deps)
+  const call = await mountApiForTest(deps)
 
-  const items = findHandler(regs, '/dsh-rss-news-daily/api/items')
-  let res = mkRes()
-  await items(mkReq('GET', '/dsh-rss-news-daily/api/items?unread=1'), res)
+  let res = await call('GET', '/items?unread=1')
   const parsed = JSON.parse(res.body)
   assert.equal(parsed.ok, true)
   assert.ok(parsed.items.every((i) => !i.state.hidden), 'hidden items must be filtered')
 
-  res = mkRes()
-  await items(mkReq('GET', '/dsh-rss-news-daily/api/items?category=AI'), res)
+  res = await call('GET', '/items?category=AI')
   assert.ok(JSON.parse(res.body).items.length >= 1)
 
-  const fb = findHandler(regs, '/dsh-rss-news-daily/api/feedback')
-  res = mkRes()
-  await fb(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'a', action: 'like' }), res)
+  res = await call('POST', '/feedback', { id: 'a', action: 'like' })
   assert.equal(JSON.parse(res.body).state.liked, 1)
   assert.equal(deps.store.items.find((i) => i.id === 'a').state.liked, 1, 'feedback must persist to store')
 
-  res = mkRes()
-  await fb(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'a', action: 'bogus' }), res)
+  res = await call('POST', '/feedback', { id: 'a', action: 'bogus' })
   assert.equal(res.statusCode, 400)
 })
 
 test('api: /api/tune 应用 parseTune 并落 prefs', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const tune = findHandler(regs, '/dsh-rss-news-daily/api/tune')
-  const res = mkRes()
-  await tune(mkReq('POST', '/dsh-rss-news-daily/api/tune', { text: '多推 AI、屏蔽裁员' }), res)
+  const call = await mountApiForTest(deps)
+  const res = await call('POST', '/tune', { text: '多推 AI、屏蔽裁员' })
   const out = JSON.parse(res.body)
   assert.equal(out.ok, true)
   assert.ok(deps.prefs.get().bannedKeywords.includes('裁员'))
@@ -124,84 +111,65 @@ test('api: /api/tune 应用 parseTune 并落 prefs', async () => {
 })
 
 test('api: /api/sources POST 走 svc.addSource 校验；PATCH/DELETE 生效', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   let added = null, toggled = null, removed = null
   deps.svc.addSource = async (o) => { added = o; return { id: 'x', url: o.url, title: 'T' } }
   deps.svc.setEnabled = async (id, en) => { toggled = { id, en } }
   deps.svc.removeSource = async (id) => { removed = id; return true }
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const srcs = findHandler(regs, '/dsh-rss-news-daily/api/sources')
-  const srcsSub = findPrefix(regs, '/dsh-rss-news-daily/api/sources')
-  let res = mkRes()
-  await srcs(mkReq('POST', '/dsh-rss-news-daily/api/sources', { url: 'https://n/feed' }), res)
+  const call = await mountApiForTest(deps)
+  let res = await call('POST', '/sources', { action: 'add', url: 'https://n/feed' })
   assert.equal(added.url, 'https://n/feed')
-  res = mkRes()
-  await srcsSub(mkReq('PATCH', '/dsh-rss-news-daily/api/sources/https%3A%2F%2Fx%2Ff', { enabled: false }), res)
+  res = await call('POST', '/sources', { action: 'patch', id: 'https://x/f', enabled: false })
   assert.deepEqual(toggled, { id: 'https://x/f', en: false })
-  res = mkRes()
-  await srcsSub(mkReq('DELETE', '/dsh-rss-news-daily/api/sources/https%3A%2F%2Fx%2Ff'), res)
+  res = await call('POST', '/sources', { action: 'delete', id: 'https://x/f' })
   assert.equal(removed, 'https://x/f')
 })
 
 test('api: /api/opml GET 导出 + POST 导入走 svc；/api/prefs GET/POST；/api/status', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  let res = mkRes()
-  await findHandler(regs, '/dsh-rss-news-daily/api/opml')(mkReq('GET', '/dsh-rss-news-daily/api/opml'), res)
+  const call = await mountApiForTest(deps)
+  let res = await call('GET', '/opml')
   assert.equal(res.body, '<opml/>')
-  res = mkRes()
-  await findHandler(regs, '/dsh-rss-news-daily/api/opml')(mkReq('POST', '/dsh-rss-news-daily/api/opml', { opml: '<x/>' }), res)
+  res = await call('POST', '/opml', { opml: '<x/>' })
   assert.equal(JSON.parse(res.body).added, 1)
-  res = mkRes()
-  await findHandler(regs, '/dsh-rss-news-daily/api/prefs')(mkReq('GET', '/dsh-rss-news-daily/api/prefs'), res)
+  res = await call('GET', '/prefs')
   assert.equal(JSON.parse(res.body).ok, true)
-  res = mkRes()
-  await findHandler(regs, '/dsh-rss-news-daily/api/prefs')(mkReq('POST', '/dsh-rss-news-daily/api/prefs', { bannedKeywords: ['x'] }), res)
+  res = await call('POST', '/prefs', { bannedKeywords: ['x'] })
   assert.deepEqual(deps.prefs.get().bannedKeywords, ['x'])
-  res = mkRes()
-  await findHandler(regs, '/dsh-rss-news-daily/api/status')(mkReq('GET', '/dsh-rss-news-daily/api/status'), res)
+  res = await call('GET', '/status')
   assert.equal(JSON.parse(res.body).items, 3)
 })
 
 test('api: /api/items 分页与 day 过滤', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   deps.readerPageSize = 2
   deps.store.items[0].fetchedAt = '2020-01-01T00:00:00Z'
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const items = findHandler(regs, '/dsh-rss-news-daily/api/items')
-  let res = mkRes()
-  await items(mkReq('GET', '/dsh-rss-news-daily/api/items'), res)
+  const call = await mountApiForTest(deps)
+  let res = await call('GET', '/items')
   const p1 = JSON.parse(res.body)
   assert.equal(p1.items.length, 2)
   assert.equal(p1.total, 2, 'hidden 剔除后总数')
   res = mkRes()
   const ld = new Date()
   const localDay = `${ld.getFullYear()}-${String(ld.getMonth() + 1).padStart(2, '0')}-${String(ld.getDate()).padStart(2, '0')}`
-  await items(mkReq('GET', `/dsh-rss-news-daily/api/items?day=${localDay}`), res)
+  res = await call('GET', `/items?day=${localDay}`)
   assert.equal(JSON.parse(res.body).items.length, 1, 'day 过滤只留今天的')
 
   res = mkRes()
   const after = new Date(Date.now() - 3600e3).toISOString()
-  await items(mkReq('GET', `/dsh-rss-news-daily/api/items?after=${encodeURIComponent(after)}`), res)
+  res = await call('GET', `/items?after=${encodeURIComponent(after)}`)
   const ranged = JSON.parse(res.body)
   assert.deepEqual(ranged.items.map((i) => i.id), ['b'], 'after 过滤掉 2020 老条目，hidden 仍剔除')
-  res = mkRes()
-  await items(mkReq('GET', '/dsh-rss-news-daily/api/items?before=2021-01-01T00:00:00.000Z'), res)
+  res = await call('GET', '/items?before=2021-01-01T00:00:00.000Z')
   assert.deepEqual(JSON.parse(res.body).items.map((i) => i.id), ['a'], 'before 只留 2020 老条目')
 })
 
 test('api: serveStatic 路径消毒——../ 与不存在返回 404', async () => {
-  const { mountApi } = await import('../lib/api.js')
+  const { mountStatic } = await import('../lib/api.js')
   const deps = await mkDeps()
   const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const st = findPrefix(regs, '/dsh-rss-news-daily/web')
+  mountStatic({ register: (o) => { regs.push(o); return () => {} } }, deps)
+  const st = regs.find((r) => r.path === '/dsh-rss-news-daily/web' && r.kind === 'prefix')?.handler
   let res = mkRes()
   await st(mkReq('GET', '/dsh-rss-news-daily/web/../index.ts'), res)
   assert.equal(res.statusCode, 404)
@@ -248,15 +216,11 @@ test('learnFromFeedback: like/dislike 微调 topic+keywords+source 权重', asyn
 })
 
 test('api: /api/feedback like 触发学习 → prefs.keywords/sourceWeight 变更', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   deps.store.items[0].topic = 'AI'
   deps.store.items[0].sourceId = 'src-z'
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const fb = findHandler(regs, '/dsh-rss-news-daily/api/feedback')
-  const res = mkRes()
-  await fb(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'a', action: 'like' }), res)
+  const call = await mountApiForTest(deps)
+  const res = await call('POST', '/feedback', { id: 'a', action: 'like' })
   const out = JSON.parse(res.body)
   assert.ok(out.learned?.length >= 1)
   assert.ok(deps.prefs.get().topics.AI > 1)
@@ -264,100 +228,73 @@ test('api: /api/feedback like 触发学习 → prefs.keywords/sourceWeight 变�
 })
 
 test('api: /api/tune 真实端点——错误输入不增 history；read/hide 不学 prefs', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const tune = findHandler(regs, '/dsh-rss-news-daily/api/tune')
+  const call = await mountApiForTest(deps)
   const before = (deps.prefs.get().tuningHistory || []).length
-  let res = mkRes()
-  await tune(mkReq('POST', '/dsh-rss-news-daily/api/tune', { text: '' }), res)
+  let res = await call('POST', '/tune', { text: '' })
   assert.equal(JSON.parse(res.body).ok, false)
   assert.equal((deps.prefs.get().tuningHistory || []).length, before, 'failed tune must not write history')
 
-  const fb = findHandler(regs, '/dsh-rss-news-daily/api/feedback')
   const p0 = JSON.stringify(deps.prefs.get())
-  res = mkRes()
-  await fb(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'a', action: 'read' }), res)
-  res = mkRes()
-  await fb(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'a', action: 'hide' }), res)
+  res = await call('POST', '/feedback', { id: 'a', action: 'read' })
+  res = await call('POST', '/feedback', { id: 'a', action: 'hide' })
   assert.equal(JSON.stringify(deps.prefs.get()), p0, 'read/hide must not touch prefs')
 })
 
 test('api: PATCH action:retry 走 svc.retrySource，未知 id→404；/api/fetch GET→405', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   let retried = null
   deps.svc.retrySource = async (id) => { retried = id; return id !== 'ghost' }
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const sub = findPrefix(regs, '/dsh-rss-news-daily/api/sources')
-  let res = mkRes()
-  await sub(mkReq('PATCH', '/dsh-rss-news-daily/api/sources/https%3A%2F%2Fx%2Ff', { action: 'retry' }), res)
+  const call = await mountApiForTest(deps)
+  let res = await call('POST', '/sources', { action: 'retry', id: 'https://x/f' })
   assert.equal(retried, 'https://x/f')
   assert.equal(res.statusCode, 200)
   deps.svc.retrySource = async () => false
-  res = mkRes()
-  await sub(mkReq('PATCH', '/dsh-rss-news-daily/api/sources/ghost', { action: 'retry' }), res)
+  res = await call('POST', '/sources', { action: 'retry', id: 'ghost' })
   assert.equal(res.statusCode, 404, 'unknown source → 404')
-  const fetchH = findHandler(regs, '/dsh-rss-news-daily/api/fetch')
-  res = mkRes()
-  await fetchH(mkReq('GET', '/dsh-rss-news-daily/api/fetch'), res)
+  res = await call('GET', '/fetch')
   assert.equal(res.statusCode, 405, 'GET must not trigger fetch')
 })
 
 test('api: /api/items 投影含 aiSummaryError（铁律③失败可见）', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   deps.store.items[0].aiSummaryError = 'model dead'
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const res = mkRes()
-  await findHandler(regs, '/dsh-rss-news-daily/api/items')(mkReq('GET', '/dsh-rss-news-daily/api/items'), res)
+  const call = await mountApiForTest(deps)
+  const res = await call('GET', '/items')
   const item = JSON.parse(res.body).items.find((i) => i.id === 'a')
   assert.equal(item.aiSummaryError, 'model dead')
 })
 
 test('api: /api/llm GET 列 provider+current+effective；POST 设/清覆盖', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   deps.getLlm = () => ({
     listProviders: () => [{ id: 'deepseek' }, { id: 'oai' }],
     listModels: async (p) => p === 'deepseek' ? [{ id: 'deepseek-chat' }, { id: 'deepseek-r1' }] : [{ id: 'gpt-5' }],
   })
   deps.configLlm = { provider: '', model: '' }
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const llm = findHandler(regs, '/dsh-rss-news-daily/api/llm')
+  const call = await mountApiForTest(deps)
 
-  let res = mkRes()
-  await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm'), res)
+  let res = await call('GET', '/llm')
   let out = JSON.parse(res.body)
   assert.equal(out.available, true)
   assert.equal(out.providers.length, 2)
   assert.equal(out.effective, 'auto')
 
-  res = mkRes()
-  await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm?provider=deepseek'), res)
+  res = await call('GET', '/llm?provider=deepseek')
   assert.deepEqual(JSON.parse(res.body).models, ['deepseek-chat', 'deepseek-r1'])
 
-  res = mkRes()
-  await llm(mkReq('POST', '/dsh-rss-news-daily/api/llm', { provider: 'deepseek', model: 'deepseek-r1' }), res)
+  res = await call('POST', '/llm', { provider: 'deepseek', model: 'deepseek-r1' })
   assert.deepEqual(deps.prefs.get().llm, { provider: 'deepseek', model: 'deepseek-r1' })
-  res = mkRes()
-  await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm'), res)
+  res = await call('GET', '/llm')
   assert.equal(JSON.parse(res.body).effective, 'ui')
 
-  res = mkRes()
-  await llm(mkReq('POST', '/dsh-rss-news-daily/api/llm', { provider: '', model: '' }), res)
+  res = await call('POST', '/llm', { provider: '', model: '' })
   assert.equal(deps.prefs.get().llm, undefined, 'empty pair clears override')
-  res = mkRes()
-  await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm'), res)
+  res = await call('GET', '/llm')
   assert.equal(JSON.parse(res.body).effective, 'auto')
 })
 
 test('api: /api/llm 未声明模型→POST 标记 undeclared/pendingRestart；GET 报 pending 待重启', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   deps.getLlm = () => ({
     listProviders: () => [{ id: 'ds-test' }],
@@ -368,34 +305,25 @@ test('api: /api/llm 未声明模型→POST 标记 undeclared/pendingRestart；GE
   const prevHome = process.env.DSH_HOME
   process.env.DSH_HOME = mkdtempSync(join(tmpdir(), 'llm-pending-'))
   try {
-    const regs = []
-    mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-    const llm = findHandler(regs, '/dsh-rss-news-daily/api/llm')
-    // 选中模型不在声明清单且无 patch 可写 → undeclared 原因透出
-    let res = mkRes()
-    await llm(mkReq('POST', '/dsh-rss-news-daily/api/llm', { provider: 'ds-test', model: 'ghost-m' }), res)
+    const call = await mountApiForTest(deps)
+      // 选中模型不在声明清单且无 patch 可写 → undeclared 原因透出
+    let res = await call('POST', '/llm', { provider: 'ds-test', model: 'ghost-m' })
     let out = JSON.parse(res.body)
     assert.ok(out.undeclared, `expected undeclared flag, got ${res.body}`)
     // GET：当前选中不在声明清单 → pending.llm 常驻待重启标记
-    res = mkRes()
-    await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm'), res)
+    res = await call('GET', '/llm')
     assert.equal(JSON.parse(res.body).pending?.llm, true)
     // translate 路由同样判 pending
-    res = mkRes()
-    await llm(mkReq('POST', '/dsh-rss-news-daily/api/llm', { provider: 'ds-test', model: 'ghost-m', scope: 'translate' }), res)
-    res = mkRes()
-    await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm'), res)
+    res = await call('POST', '/llm', { provider: 'ds-test', model: 'ghost-m', scope: 'translate' })
+    res = await call('GET', '/llm')
     assert.equal(JSON.parse(res.body).pending?.translate, true)
     // 已声明模型：无 pending 无标记
-    res = mkRes()
-    await llm(mkReq('POST', '/dsh-rss-news-daily/api/llm', { provider: 'ds-test', model: 'declared-m' }), res)
+    res = await call('POST', '/llm', { provider: 'ds-test', model: 'declared-m' })
     out = JSON.parse(res.body)
     assert.equal(out.pendingRestart, undefined)
     assert.equal(out.undeclared, undefined)
-    res = mkRes()
-    await llm(mkReq('POST', '/dsh-rss-news-daily/api/llm', { provider: 'ds-test', model: 'declared-m', scope: 'translate' }), res)
-    res = mkRes()
-    await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm'), res)
+    res = await call('POST', '/llm', { provider: 'ds-test', model: 'declared-m', scope: 'translate' })
+    res = await call('GET', '/llm')
     assert.equal(JSON.parse(res.body).pending, undefined)
   } finally {
     if (prevHome === undefined) delete process.env.DSH_HOME
@@ -404,7 +332,6 @@ test('api: /api/llm 未声明模型→POST 标记 undeclared/pendingRestart；GE
 })
 
 test('api: /api/llm ?provider= 对声明型 provider 走在线发现，失败回落配置目录', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   let discoverCalls = 0
   let discoverFail = false
@@ -424,26 +351,21 @@ test('api: /api/llm ?provider= 对声明型 provider 走在线发现，失败回
     },
   })
   deps.getSettings = () => ({ get: (ns) => ns === 'llm-pi-ai' ? { providers: { omlx: { baseURL: 'http://127.0.0.1:8001/v1', api: 'openai-responses' } } } : undefined })
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const llm = findHandler(regs, '/dsh-rss-news-daily/api/llm')
+  const call = await mountApiForTest(deps)
 
   // 声明型 provider：在线清单取代配置快照（已删模型消失、新模型出现）
-  let res = mkRes()
-  await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm?provider=omlx'), res)
+  let res = await call('GET', '/llm?provider=omlx')
   assert.deepEqual(JSON.parse(res.body).models, ['fresh-model', 'fresh-model-2'])
   assert.equal(discoverCalls, 1)
 
   // 目录型 provider 不问端点——在线全量列表会冲掉配置精选子集
-  res = mkRes()
-  await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm?provider=deepseek'), res)
+  res = await call('GET', '/llm?provider=deepseek')
   assert.deepEqual(JSON.parse(res.body).models, ['deepseek-chat'])
   assert.equal(discoverCalls, 1)
 
   // 端点不可达：回落配置快照
   discoverFail = true
-  res = mkRes()
-  await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm?provider=omlx'), res)
+  res = await call('GET', '/llm?provider=omlx')
   assert.deepEqual(JSON.parse(res.body).models, ['stale-model'])
 
   // settings 服务对本插件不可见：直读 <DSH_HOME>/profiles/*/cordis.patch.yml 拿 baseURL 照样走在线发现
@@ -462,8 +384,7 @@ test('api: /api/llm ?provider= 对声明型 provider 走在线发现，失败回
   process.env.DSH_HOME = dshHome
   discoverFail = false
   try {
-    res = mkRes()
-    await llm(mkReq('GET', '/dsh-rss-news-daily/api/llm?provider=omlx'), res)
+    res = await call('GET', '/llm?provider=omlx')
     assert.deepEqual(JSON.parse(res.body).models, ['fresh-model', 'fresh-model-2'])
   } finally {
     if (prevHome === undefined) delete process.env.DSH_HOME
@@ -502,27 +423,20 @@ test('scheduler: 多时间点取最近一跳；同刻 fetch 先于 digest', asyn
 
 test('prefs: schedule 消毒过滤非法时刻；/api/schedule GET/POST/clear', async () => {
   const { PrefsStore } = await import('../lib/core/prefs.js')
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
   deps.configSchedule = { digestTimes: ['08:00'], fetchTimes: [] }
   deps.prefs.save({ schedule: { digestTimes: ['08:00', 'bad', '25:00'], fetchTimes: ['12:00'] } })
   assert.deepEqual(deps.prefs.get().schedule, { digestTimes: ['08:00'], fetchTimes: ['12:00'] })
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const sched = findHandler(regs, '/dsh-rss-news-daily/api/schedule')
-  let res = mkRes()
-  await sched(mkReq('GET', '/dsh-rss-news-daily/api/schedule'), res)
+  const call = await mountApiForTest(deps)
+  let res = await call('GET', '/schedule')
   assert.equal(JSON.parse(res.body).effective, 'ui')
-  res = mkRes()
-  await sched(mkReq('POST', '/dsh-rss-news-daily/api/schedule', { clear: true }), res)
+  res = await call('POST', '/schedule', { clear: true })
   assert.equal(deps.prefs.get().schedule, undefined)
-  res = mkRes()
-  await sched(mkReq('GET', '/dsh-rss-news-daily/api/schedule'), res)
+  res = await call('GET', '/schedule')
   assert.equal(JSON.parse(res.body).effective, 'config')
 })
 
 test('source summarize: PATCH 持久化 + digest 跳过该源的 AI 摘要', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const { setSourceSummarize } = await import('../lib/service.js')
   const { runDailyDigest } = await import('../lib/digest-pipeline.js')
   const deps = await mkDeps()
@@ -532,11 +446,9 @@ test('source summarize: PATCH 持久化 + digest 跳过该源的 AI 摘要', asy
   await setSourceSummarize(deps.store, 'https://x/feed', false)
   assert.equal(deps.store.sources.find((s) => s.url === 'https://x/feed').summarize, false)
   // API PATCH 也通
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
+  const call = await mountApiForTest(deps)
   deps.svc.setSummarize = async (id, s) => setSourceSummarize(deps.store, id, s)
-  const res = mkRes()
-  await findPrefix(regs, '/dsh-rss-news-daily/api/sources')(mkReq('PATCH', '/dsh-rss-news-daily/api/sources/https%3A%2F%2Fx%2Ffeed', { summarize: true }), res)
+  const res = await call('POST', '/sources', { action: 'patch', id: 'https://x/feed', summarize: true })
   assert.equal(deps.store.sources.find((s) => s.url === 'https://x/feed').summarize, true)
   await setSourceSummarize(deps.store, 'https://x/feed', false)
   // digest: 该源条目不生成 aiSummary（feed 原摘要回落）
@@ -555,43 +467,29 @@ test('source summarize: PATCH 持久化 + digest 跳过该源的 AI 摘要', asy
 })
 
 test('api: cross-site 请求被 403', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const items = findHandler(regs, '/dsh-rss-news-daily/api/items')
-  const res = mkRes()
-  const req = mkReq('GET', '/dsh-rss-news-daily/api/items')
-  req.headers['sec-fetch-site'] = 'cross-site'
-  await items(req, res)
+  const call = await mountApiForTest(deps)
+  const res = await call('GET', '/items', undefined, { 'sec-fetch-site': 'cross-site' })
   assert.equal(res.statusCode, 403)
 })
 
 test('api: /archive/items 探测不存在的年份 404，且不在数据目录落空库文件', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const arch = findPrefix(regs, '/dsh-rss-news-daily/api/archive')
-  const res = mkRes()
-  await arch(mkReq('GET', '/dsh-rss-news-daily/api/archive/items?year=1999'), res)
+  const call = await mountApiForTest(deps)
+  const res = await call('GET', '/archive?op=items&year=1999')
   assert.equal(res.statusCode, 404)
   // 此前 DatabaseSync 会就地新建 archive-1999.db——探测一次 list 里就多一条永不消失的空档
   assert.equal(existsSync(join(dirname(deps.store.path), 'archive-1999.db')), false)
 })
 
 test('api: /digests/clear 连带清 briefs/ 子目录的自定义快报文件', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
+  const call = await mountApiForTest(deps)
   mkdirSync(join(deps.digestsDir, 'briefs'), { recursive: true })
   writeFileSync(join(deps.digestsDir, '2026-01-01-rss-briefing.md'), 'x')
   writeFileSync(join(deps.digestsDir, 'briefs', '2026-01-01-tech.md'), 'x')
   writeFileSync(join(deps.digestsDir, 'index.json'), '{}')
-  const clear = findHandler(regs, '/dsh-rss-news-daily/api/digests/clear')
-  const res = mkRes()
-  await clear(mkReq('POST', '/dsh-rss-news-daily/api/digests/clear', {}), res)
+  const res = await call('POST', '/digests/clear', {})
   const r = JSON.parse(res.body)
   assert.equal(r.deleted, 2)
   assert.equal(existsSync(join(deps.digestsDir, 'index.json')), true)

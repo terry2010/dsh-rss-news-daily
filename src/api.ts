@@ -1,14 +1,14 @@
 /**
- * webServer 路由：静态阅读器 /dsh-rss-news-daily/ + /api/* JSON 端点。
- * 全部 handler 是原生 req/res；sendJson 统一响应。同源检查拦 cross-site。
+ * 阅读器 web 面：静态文件服务（webServer）+ 全部 JSON endpoint 的 legacy handler 工厂。
+ * 静态路由由 mountStatic 挂在 webServer；JSON handler 工厂被 conn-api.ts 经
+ * connection.fetch 认证 exact 路由复用——本文件不再直接向 webServer 暴露数据端点。
  */
 
 import { existsSync } from 'node:fs'
-import { copyFile, cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
-import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
-import { homedir, platform } from 'node:os'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import { zonedDayBounds } from './core/time.js'
@@ -16,11 +16,8 @@ import { zonedDayBounds } from './core/time.js'
 import type { StoreLike } from './core/store.js'
 import type { PrefsStore } from './core/prefs.js'
 import type { NewsService } from './tools.js'
-import { effectiveSources } from './service.js'
-import { loopDetectStatus } from './dsh-llm.js'
-import { backupDirOf, runBackupZip, stageRestore, type BackupStore } from './backup.js'
 import { zonedDayKey } from './core/time.js'
-import { parseTune, learnFromFeedback } from './core/tune.js'
+import { learnFromFeedback } from './core/tune.js'
 import { normalizeTopicParams, listTopics, deleteTopic, exportTopic, topicsDirOf, type TopicParams } from './topic-pipeline.js'
 import { briefFileFor, briefScheduleText, briefsDirOf, mergeBriefMarkdown, newBriefTypeId, normalizeBriefType, normalizeBriefTypes, resolveBriefTypes } from './brief-types.js'
 import type { BriefType } from './brief-types.js'
@@ -28,13 +25,13 @@ import { declareModelEntry } from './effort-config.js'
 
 const BASE = '/dsh-rss-news-daily'
 
-interface Req {
+export interface Req {
   method?: string
   url?: string
   headers?: Record<string, string | string[] | undefined>
   on(ev: string, cb: (c?: unknown) => void): void
 }
-interface Res {
+export interface Res {
   statusCode: number
   setHeader(k: string, v: string): void
   end(b?: string): void
@@ -44,13 +41,13 @@ interface WebServerLike {
   register(opts: { kind: string; path: string; handler: (req: Req, res: Res) => void }): () => void
 }
 
-function sendJson(res: Res, status: number, value: unknown): void {
+export function sendJson(res: Res, status: number, value: unknown): void {
   res.statusCode = status
   res.setHeader('content-type', 'application/json; charset=utf-8')
   res.end(JSON.stringify(value))
 }
 
-function readBody(req: Req, limit = 1024 * 1024): Promise<unknown> {
+export function readBody(req: Req, limit = 1024 * 1024): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
@@ -80,7 +77,7 @@ const MIME: Record<string, string> = {
  *  same-site 也拒（audit P2）：本机其他端口的应用发 fetch 属 same-site——text/plain
  *  POST 可免 preflight 直达写接口（restore/import/prefs）。现代浏览器直开页面=
  *  none、同源 fetch=same-origin，均放行；无该头的非浏览器客户端不受浏览器攻击面约束。 */
-function sameSite(req: Req): boolean {
+export function sameSite(req: Req): boolean {
   const site = String(req.headers?.['sec-fetch-site'] || '').toLowerCase()
   return site !== 'cross-site' && site !== 'same-site'
 }
@@ -132,7 +129,7 @@ export interface ApiDeps {
 
 // === API 端点 ===
 
-function apiItems(deps: ApiDeps) {
+export function apiItems(deps: ApiDeps) {
   let itemsMarked = 0
   return async (req: Req, res: Res) => {
     const u = new URL(req.url || '', 'http://x')
@@ -190,7 +187,7 @@ function apiItems(deps: ApiDeps) {
     连接按文件复用（旧实现每请求新建 DatabaseSync——页缓存永远冷、schema 探测每回重跑）。
     计数器/状态列是按需探测的——新年库经 ensureArchiveSchema 同构硬化后走 O(1) 读数+索引筛选；
     未收敛的旧年库回落 COUNT(*)/json_extract（巡检会逐个补上）。 */
-function apiArchive(deps: ApiDeps) {
+export function apiArchive(deps: ApiDeps) {
   const dir = () => dirname(deps.store.path)
   type ArchDb = { db: InstanceType<typeof DatabaseSync>; stateCols: boolean; counters: { total: number; hidden: number } | undefined }
   const cache = new Map<string, ArchDb>()
@@ -216,7 +213,8 @@ function apiArchive(deps: ApiDeps) {
   }
   return async (req: Req, res: Res) => {
     const u = new URL(req.url || '', 'http://x')
-    const tail = (u.pathname.split('/api/archive/')[1] || '').replace(/\/+$/, '')
+    // op 走 query（认证 exact 路由无路径参数）；路径尾巴解析仅兼容旧调用形状
+    const tail = u.searchParams.get('op') ?? (u.pathname.split('/api/archive/')[1] || '').replace(/\/+$/, '')
     if (tail === 'list' || tail === '') {
       const { readdir, stat } = await import('node:fs/promises')
       const files = (await readdir(dir()).catch(() => [])).filter((f) => /^archive-\d{4}\.db$/.test(f))
@@ -271,7 +269,7 @@ function apiArchive(deps: ApiDeps) {
   }
 }
 
-function apiDigest(deps: ApiDeps) {
+export function apiDigest(deps: ApiDeps) {
   return async (req: Req, res: Res, day: string) => {
     if (!DAY_RE.test(day)) { sendJson(res, 404, { ok: false, error: `no digest for ${day}` }); return }
     const { readFile: rf } = await import('node:fs/promises')
@@ -297,7 +295,7 @@ const saveBriefTypes = (deps: ApiDeps, types: BriefType[]) => {
 }
 
 /** 快报类型 CRUD：GET 列表 / POST 新增 / PATCH :id 改 / DELETE :id 删 */
-function apiBriefTypes(deps: ApiDeps) {
+export function apiBriefTypes(deps: ApiDeps) {
   return async (req: Req, res: Res, sub: string) => {
     const method = String(req.method || 'GET').toUpperCase()
     if (method === 'GET' && !sub) {
@@ -346,7 +344,7 @@ function apiBriefTypes(deps: ApiDeps) {
 }
 
 /** 今日快报列表读取：type=all→各类型文件按节合并（时倒序）；type=<key>→单类型文件直读（已删类型历史文件也读得到） */
-function apiBriefs(deps: ApiDeps) {
+export function apiBriefs(deps: ApiDeps) {
   return async (req: Req, res: Res) => {
     const u = new URL(req.url || '', 'http://x')
     const day = u.searchParams.get('day') || zonedDayKey(new Date(), deps.timezone || undefined)
@@ -376,7 +374,7 @@ function apiBriefs(deps: ApiDeps) {
   }
 }
 
-function apiFeedback(deps: ApiDeps) {
+export function apiFeedback(deps: ApiDeps) {
   return async (req: Req, res: Res) => {
     const body = await readBody(req) as { id?: string; action?: string }
     // getItem：窗口未命中走主键点查——高摄入下被挤出窗口的库内条目照常可操作（旧逻辑直接 404）
@@ -409,7 +407,7 @@ function apiFeedback(deps: ApiDeps) {
   }
 }
 
-function apiSources(deps: ApiDeps) {
+export function apiSources(deps: ApiDeps) {
   return async (req: Req, res: Res, sub: string) => {
     const method = String(req.method || 'GET').toUpperCase()
     if (method === 'GET' && !sub) {
@@ -469,7 +467,7 @@ function apiSources(deps: ApiDeps) {
 }
 
 /** AI 专题：列表/详情/生成/预览/再生成/导出/删除。读操作走 topics/ 目录文件；写操作经 svc。 */
-function apiTopics(deps: ApiDeps) {
+export function apiTopics(deps: ApiDeps) {
   const activeIds = async () => { // 在跑+排队的 id：列表懒修复要放行它们（不能把自己修成 error）
     const p = deps.svc.topicProgress ? await deps.svc.topicProgress().catch(() => undefined) : undefined
     return { activeId: p?.running ? (p.id || '') : '', queuedIds: p?.queuedIds || [] }
@@ -551,7 +549,7 @@ function apiTopics(deps: ApiDeps) {
   }
 }
 
-function apiOpml(deps: ApiDeps) {
+export function apiOpml(deps: ApiDeps) {
   return async (req: Req, res: Res) => {
     const method = String(req.method || 'GET').toUpperCase()
     if (method === 'GET') {
@@ -575,7 +573,7 @@ function apiOpml(deps: ApiDeps) {
   }
 }
 
-function apiPrefs(deps: ApiDeps) {
+export function apiPrefs(deps: ApiDeps) {
   return async (req: Req, res: Res) => {
     const method = String(req.method || 'GET').toUpperCase()
     if (method === 'GET') return sendJson(res, 200, { ok: true, prefs: deps.prefs.get() })
@@ -713,7 +711,7 @@ async function declareIfMissing(runtime: NonNullable<ReturnType<NonNullable<ApiD
 }
 
 /** /api/llm：GET 列 provider（?provider=p 时列其 model）；POST 设/清 UI 模型覆盖 */
-function apiLlm(deps: ApiDeps) {
+export function apiLlm(deps: ApiDeps) {
   return async (req: Req, res: Res) => {
     const method = String(req.method || 'GET').toUpperCase()
     const runtime = deps.getLlm?.()
@@ -777,8 +775,9 @@ async function serveStatic(res: Res, rel: string): Promise<void> {
   }
 }
 
-/** 注册阅读器全部路由；返回 disposer。MOUNT 于 ctx.inject(['webServer']) 内调用。 */
-export function mountApi(ws: WebServerLike, deps: ApiDeps): () => void {
+/** 注册阅读器静态路由（页面+资源）；返回 disposer。MOUNT 于 ctx.inject(['webServer']) 内调用。
+ *  JSON API 已全部迁往 conn-api.ts 的认证连接 exact 路由——webServer 不再暴露任何数据端点。 */
+export function mountStatic(ws: WebServerLike, deps: ApiDeps): () => void {
   const disposers: Array<() => void> = []
   let firstReqMarked = false
   const guard = (fn: (req: Req, res: Res) => void | Promise<void>) => (req: Req, res: Res): Promise<void> => {
@@ -793,297 +792,6 @@ export function mountApi(ws: WebServerLike, deps: ApiDeps): () => void {
   disposers.push(ws.register({ kind: 'exact', path: BASE, handler: guard((_q, r) => serveStatic(r, 'index.html')) }))
   // 宿主 prefix 语义 = 精确命中 p 或 p/<x>；注册必须不带尾斜杠（否则要求双斜杠才中）
   disposers.push(ws.register({ kind: 'prefix', path: `${BASE}/web`, handler: guard((q, r) => serveStatic(r, (q.url || '').replace(`${BASE}/web/`, ''))) }))
-
-  // JSON API
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/items`, handler: guard(apiItems(deps)) }))
-  disposers.push(ws.register({ kind: 'prefix', path: `${BASE}/api/archive`, handler: guard(apiArchive(deps)) }))
-  disposers.push(ws.register({ kind: 'prefix', path: `${BASE}/api/digest`, handler: guard((q, r) => apiDigest(deps)(q, r, ((q.url || '').split('/').pop() || '').split('?')[0] || zonedDayKey(new Date(), deps.timezone))) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/digest`, handler: guard((q, r) => apiDigest(deps)(q, r, zonedDayKey(new Date(), deps.timezone))) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/digest-stop`, handler: guard(async (q, r) => { if (q.method !== 'POST') { r.statusCode = 405; r.end(); return } sendJson(r, 200, { ok: true, result: await deps.svc.stopDigest?.() }) }) }))
-  // 今日快报列表：类型 CRUD + 读取（all=各类型合并/单类型文件）+ 手动生成
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/brief-types`, handler: guard((q, r) => apiBriefTypes(deps)(q, r, '')) }))
-  disposers.push(ws.register({ kind: 'prefix', path: `${BASE}/api/brief-types`, handler: guard((q, r) => apiBriefTypes(deps)(q, r, (q.url || '').replace(`${BASE}/api/brief-types`, '').replace(/^\//, '').split('?')[0])) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/briefs`, handler: guard(apiBriefs(deps)) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/brief-run`, handler: guard(async (q, r) => {
-    if (q.method !== 'POST') { r.statusCode = 405; r.end(); return }
-    const body = await readBody(q).catch(() => ({})) as { type?: string; holdInPeak?: boolean; peakBypass?: boolean }
-    if (!deps.svc.runBriefNow) return sendJson(r, 501, { ok: false, error: 'brief runner unavailable' })
-    sendJson(r, 200, deps.svc.runBriefNow(body.type || 'all', { holdInPeak: body.holdInPeak === true, peakBypass: body.peakBypass === true }))
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/feedback`, handler: guard(apiFeedback(deps)) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/sources`, handler: guard((q, r) => apiSources(deps)(q, r, '')) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/views`, handler: guard((_q, r) => sendJson(r, 200, { ok: true, views: deps.listViews?.() ?? [] })) }))
-  disposers.push(ws.register({ kind: 'prefix', path: `${BASE}/api/sources`, handler: guard((q, r) => apiSources(deps)(q, r, (q.url || '').replace(`${BASE}/api/sources`, '').replace(/^\//, ''))) }))
-  // AI 专题：prefix 一条覆盖 /topics、/topics/preview、/topics/<id>/<act>
-  disposers.push(ws.register({ kind: 'prefix', path: `${BASE}/api/topics`, handler: guard((q, r) => apiTopics(deps)(q, r, (q.url || '').replace(`${BASE}/api/topics`, '').replace(/^\//, '').split('?')[0])) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/topic-progress`, handler: guard(async (_q, r) => sendJson(r, 200, { ok: true, ...(await deps.svc.topicProgress?.() ?? { running: false, done: 0, total: 0 }) })) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/topic-stop`, handler: guard(async (q, r) => { if (q.method !== 'POST') { r.statusCode = 405; r.end(); return } const b = await readBody(q).catch(() => ({})) as { id?: unknown }; sendJson(r, 200, { ok: true, result: await deps.svc.stopTopic?.(typeof b.id === 'string' ? b.id : undefined) }) }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/opml`, handler: guard(apiOpml(deps)) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/opml-export`, handler: guard(async (_q, r) => {
-    // guest webview 会话禁了 will-download——文件落盘是插件侧唯一可靠的"下载"
-    const { writeFile, mkdir } = await import('node:fs/promises')
-    const { join, dirname } = await import('node:path')
-    const dir = join(dirname(deps.store.path), 'exports')
-    await mkdir(dir, { recursive: true })
-    const file = join(dir, `dsh-rss-news-daily-sources-${new Date().toISOString().slice(0, 10)}.opml`)
-    await writeFile(file, await deps.svc.exportOpml(), 'utf8')
-    sendJson(r, 200, { ok: true, path: file })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/prefs`, handler: guard(apiPrefs(deps)) }))
-  // 手动备份：rss-backup-<stamp>.zip（store.db 快照 + digests/ + prefs.json 单文件打包）
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/backup`, handler: guard(async (_q, r) => {
-    const b = deps.prefs.get().backup
-    if (!b?.dir) { sendJson(r, 400, { ok: false, error: '先在设置里填备份文件夹' }); return }
-    try {
-      const file = await runBackupZip(dirname(deps.store.path), deps.store as BackupStore, backupDirOf(b.dir), b.keep ?? 7)
-      sendJson(r, 200, { ok: true, file })
-    } catch (e) { sendJson(r, 500, { ok: false, error: String((e as Error)?.message || e) }) }
-  }) }))
-  // 恢复：先停在跑任务（抓取/翻译/评分/日报生成）→ 解 zip → 热替换库+设置+日报，免重启
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/restore`, handler: guard(async (q, r) => {
-    if (q.method !== 'POST') { r.statusCode = 405; r.end(); return }
-    const body = await readBody(q) as { path?: string }
-    if (!body.path?.trim()) { sendJson(r, 400, { ok: false, error: 'path required' }); return }
-    // 只吃本插件备份包（audit P2 纵深防御）：扩展名门控拦掉任意文件路径探测；真正解析校验在 stageRestore
-    if (!/\.zip$/i.test(body.path.trim())) { sendJson(r, 400, { ok: false, error: '备份文件必须是 .zip' }); return }
-    const dataDir = dirname(deps.store.path)
-    try {
-      // 1) 在飞任务全部叫停，等它们真正退出（写库的动作不能与换库并发）
-      await Promise.all([
-        deps.svc.cancelFetch?.().catch(() => undefined),
-        deps.svc.stopDigest?.().catch(() => undefined),
-        deps.svc.stopTopic?.().catch(() => undefined),
-      ])
-      const waitStop = async (prog?: () => Promise<{ running?: boolean; cancelled?: boolean }>) => {
-        if (!prog) return true
-        for (let i = 0; i < 100; i++) {
-          const p = await prog().catch(() => ({ running: false }))
-          if (!p?.running) return true
-          await new Promise((s) => setTimeout(s, 300))
-        }
-        return false
-      }
-      const stopped = await Promise.all([
-        waitStop(deps.svc.fetchProgress?.bind(deps.svc)),
-        waitStop(deps.svc.digestProgress?.bind(deps.svc)),
-        waitStop(deps.svc.topicProgress?.bind(deps.svc)),
-      ])
-      if (!stopped.every(Boolean)) { sendJson(r, 409, { ok: false, error: '任务停止超时，请稍后再试' }); return }
-      // 2) 解包到 .restore-pending/（boot 兜底路径也走这里）
-      const staged = await stageRestore(dataDir, body.path.trim())
-      const pending = join(dataDir, '.restore-pending')
-      const st = deps.store as { restoreFrom?: (f: string) => Promise<void> }
-      if (st.restoreFrom && existsSync(join(pending, 'store.db'))) {
-        // 3) 热恢复：库整体替换重载、prefs 重读、日报目录替换
-        await st.restoreFrom(join(pending, 'store.db'))
-        const pp = join(pending, 'prefs.json')
-        if (existsSync(pp)) { await copyFile(pp, join(dataDir, 'prefs.json')); (deps.prefs as { load?: () => void }).load?.() }
-        const pd = join(pending, 'digests')
-        if (existsSync(pd)) {
-          await rm(join(dataDir, 'digests'), { recursive: true, force: true })
-          await cp(pd, join(dataDir, 'digests'), { recursive: true })
-        }
-        await rm(pending, { recursive: true, force: true })
-        sendJson(r, 200, { ok: true, ...staged })
-      } else {
-        // 无热恢复能力的 store：留在 pending，重启生效
-        sendJson(r, 200, { ok: true, ...staged, needsRestart: true })
-      }
-    } catch (e) { sendJson(r, 400, { ok: false, error: String((e as Error)?.message || e) }) }
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/loopguard`, handler: guard(async (_q, r) => {
-    const nm = dirname(fileURLToPath(new URL('../', import.meta.url))) // 包根的上级 = node_modules/
-    const installed = existsSync(join(nm, 'dsh-loop-recover', 'package.json'))
-    let enabled = false
-    if (installed) {
-      try {
-        const profPkg = JSON.parse(await readFile(join(nm, '..', 'package.json'), 'utf8')) as { dsh?: { profile?: { bundles?: string[] } } }
-        enabled = (profPkg.dsh?.profile?.bundles ?? []).includes('dsh-loop-recover')
-        const patch = await readFile(join(nm, '..', 'cordis.patch.yml'), 'utf8').catch(() => '')
-        // 按条目块判断：disabled 必须落在 loop-recover 自己的块里（下一条目的 disabled 会误伤）
-        const block = patch.split(/^- id:/m).find((b) => /^\s*loop-recover\b/.test(b))
-        if (block && /disabled:\s*true/.test(block)) enabled = false
-      } catch { /* 读不到 profile 则按未启用 */ }
-    }
-    sendJson(r, 200, { ok: true, installed, enabled, pref: deps.prefs.get().loopGuard ?? null, active: loopDetectStatus() === 'active' })
-  }) }))
-  // 系统目录选择：借宿主 directoryPicker 的 native 能力弹一次 OS 对话框；
-  // browse 能力只有逐级浏览原语、无单次 pick，远程部署降级为手动输入
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/pick-dir`, handler: guard(async (q, r) => {
-    if (q.method !== 'POST') { r.statusCode = 405; r.end(); return }
-    const cap = deps.getDirectoryPicker?.()?.capability?.()
-    if (cap?.kind !== 'native' || typeof cap.pick !== 'function') {
-      sendJson(r, 200, { ok: true, supported: false, path: null })
-      return
-    }
-    try {
-      const path = await cap.pick(AbortSignal.timeout(300_000))
-      sendJson(r, 200, { ok: true, supported: true, path })
-    } catch (e) {
-      sendJson(r, 200, { ok: true, supported: true, path: null, error: String((e as Error)?.message || e) })
-    }
-  }) }))
-  // 开发日志：状态查询 + 系统文件管理器打开日志目录（路径固定为插件数据目录下的 devlog/，不接受外部输入）
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/devlog`, handler: guard(async (_q, r) => {
-    const dir = deps.devlogDir
-    const enabled = deps.prefs.get().devLog === true
-    let files: Array<{ name: string; size: number; mtime: string }> = []
-    if (dir && existsSync(dir)) {
-      const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => n.startsWith('dev-') && n.endsWith('.jsonl')).sort().reverse().slice(0, 7)
-      files = await Promise.all(names.map(async (name) => {
-        const st = await stat(join(dir, name)).catch(() => null)
-        return { name, size: st?.size ?? 0, mtime: st ? new Date(st.mtimeMs).toISOString() : '' }
-      }))
-    }
-    sendJson(r, 200, { ok: true, enabled, dir: dir ?? null, files })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/devlog/open`, handler: guard(async (q, r) => {
-    if (q.method !== 'POST') { r.statusCode = 405; r.end(); return }
-    const dir = deps.devlogDir
-    if (!dir) return sendJson(r, 200, { ok: false, error: 'devlog dir not configured' })
-    try {
-      await mkdir(dir, { recursive: true })
-      const p = platform()
-      const [cmd, args] = p === 'darwin' ? ['open', [dir]]
-        : p === 'win32' ? ['explorer.exe', [dir]]
-        : ['xdg-open', [dir]]
-      const child = spawn(cmd, args, { detached: true, stdio: 'ignore' })
-      child.unref()
-      child.once('error', (e) => sendJson(r, 200, { ok: false, error: String(e) }))
-      child.once('spawn', () => sendJson(r, 200, { ok: true }))
-    } catch (e) { sendJson(r, 200, { ok: false, error: String((e as Error)?.message || e) }) }
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/llm`, handler: guard(apiLlm(deps)) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/schedule`, handler: guard(async (q, r) => {
-    const method = String(q.method || 'GET').toUpperCase()
-    const ui = deps.prefs.get().schedule
-    const def = deps.configSchedule ?? { digestTimes: [], fetchTimes: [] }
-    if (method === 'GET') {
-      return sendJson(r, 200, { ok: true, effective: ui ? 'ui' : 'config', schedule: ui ?? def })
-    }
-    if (method === 'POST') {
-      const body = await readBody(q) as { digestTimes?: string[]; fetchTimes?: string[]; intervalMinutes?: number; onStartup?: boolean; clear?: boolean }
-      if (body.clear) deps.prefs.save({ schedule: undefined })
-      else {
-        deps.prefs.save({ schedule: {
-          digestTimes: Array.isArray(body.digestTimes) ? body.digestTimes : [],
-          fetchTimes: Array.isArray(body.fetchTimes) ? body.fetchTimes : [],
-          ...(typeof body.intervalMinutes === 'number' && body.intervalMinutes > 0 ? { intervalMinutes: body.intervalMinutes } : {}),
-          ...(typeof body.onStartup === 'boolean' ? { onStartup: body.onStartup } : {}),
-        } })
-      }
-      return sendJson(r, 200, { ok: true, schedule: deps.prefs.get().schedule ?? def })
-    }
-    sendJson(r, 405, { ok: false, error: `unsupported ${method}` })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/tune`, handler: guard(async (q, r) => {
-    const body = await readBody(q) as { text?: string }
-    const res2 = parseTune(String(body.text || ''), deps.prefs.get())
-    if (res2.ok && res2.patch) {
-      deps.prefs.applyTune(String(body.text || ''), res2.actions.map((a) => `${a.kind}:${a.target}`), res2.patch)
-    }
-    sendJson(r, res2.ok ? 200 : 400, { ok: res2.ok, error: res2.error, actions: res2.actions.map((a) => `${a.kind}:${a.target}${a.factor ? `×${a.factor}` : ''}`), prefs: deps.prefs.get() })
-  }) }))
-  const postOnly = (q: Req): boolean => String(q.method || 'GET').toUpperCase() === 'POST'
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/fetch`, handler: guard(async (q, r) => {
-    if (!postOnly(q)) return sendJson(r, 405, { ok: false, error: 'use POST' })
-    const body = await readBody(q) as { force?: boolean; onlyFailed?: boolean; source?: string; category?: string }
-    // fire-and-forget：autoTranslate 串行翻译远超 HTTP 超时,立即返回+前端轮询 /fetch-progress
-    // merged 透出：同 id 'fetch' 在跑/在排（非挂起）时本次请求被 dup 合并
-    const tl = await deps.svc.taskList?.().catch(() => undefined)
-    const merged = !!tl && (tl.running.some((t) => t.id === 'fetch') || tl.waiting.some((t) => t.id === 'fetch' && !t.held))
-    deps.svc.runFetch(!!body?.force, !!body?.onlyFailed, { source: body?.source, category: body?.category })
-      .catch(() => { /* 错误经 progress/日志可见 */ })
-    sendJson(r, 200, { ok: true, started: true, ...(merged ? { merged: true } : {}) })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/digests/clear`, handler: guard(async (q, r) => {
-    if (!postOnly(q)) return sendJson(r, 405, { ok: false, error: 'use POST' })
-    const { readdir, unlink } = await import('node:fs/promises')
-    let deleted = 0
-    let files: string[]
-    try {
-      files = await readdir(deps.digestsDir)
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') files = []
-      else throw e
-    }
-    for (const f of files) {
-      if (!f.endsWith('.md')) continue // 只清日报/快报,index.json 等保留
-      await unlink(join(deps.digestsDir, f))
-      deleted += 1
-    }
-    // 自定义快报类型的文件在 briefs/ 子目录——漏清会让合并视图继续显示已删快报的旧节
-    const briefFiles = await readdir(join(deps.digestsDir, 'briefs')).catch(() => [] as string[])
-    for (const f of briefFiles) {
-      if (!f.endsWith('.md')) continue
-      await unlink(join(deps.digestsDir, 'briefs', f))
-      deleted += 1
-    }
-    sendJson(r, 200, { ok: true, deleted })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/items/clear`, handler: guard(async (q, r) => {
-    if (!postOnly(q)) return sendJson(r, 405, { ok: false, error: 'use POST' })
-    const deleted = await deps.store.clearItems()
-    deps.store.meta.lastFetchAdded = 0 // 上轮新增计数同步归零
-    await deps.store.save()
-    sendJson(r, 200, { ok: true, deleted })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/fetch-progress`, handler: guard(async (_q, r) => sendJson(r, 200, { ok: true, ...(await deps.svc.fetchProgress?.() ?? { running: false, done: 0, total: 0 }) })) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/digest-progress`, handler: guard(async (_q, r) => sendJson(r, 200, { ok: true, ...(await deps.svc.digestProgress?.() ?? { running: false, done: 0, total: 0 }) })) }))
-  // 全局任务队列：悬停提示渲染全部在跑/排队任务；task-cancel 按 id 取消（waiting 撤队 / running abort）
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/tasks`, handler: guard(async (_q, r) => sendJson(r, 200, { ok: true, ...(await deps.svc.taskList?.() ?? { limit: 1, running: [], waiting: [] }) })) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/task-cancel`, handler: guard(async (q, r) => {
-    if (!postOnly(q)) return sendJson(r, 405, { ok: false, error: 'use POST' })
-    const body = await readBody(q) as { id?: string }
-    if (!body?.id) return sendJson(r, 400, { ok: false, error: 'missing id' })
-    sendJson(r, 200, { ok: true, result: await deps.svc.cancelTask?.(body.id) ?? { ok: false } })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/fetch-test`, handler: guard(async (q, r) => {
-    const u = new URL(q.url || '/', 'http://x').searchParams
-    const url = u.get('url') || ''
-    if (!/^https?:\/\//.test(url)) { sendJson(r, 400, { ok: false, error: '需要 http(s) URL' }); return }
-    const pv = u.get('proxy')
-    const res = await deps.svc.testFetch!(url, pv === '1' || pv === 'true' ? true : undefined)
-    sendJson(r, 200, { ok: !('error' in res) || res.error === undefined, ...res })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/fetch-cancel`, handler: guard(async (q, r) => { if (q.method !== 'POST') { r.statusCode = 405; r.end(); return } sendJson(r, 200, { ok: true, result: await deps.svc.cancelFetch?.() }) }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/digest-run`, handler: guard(async (q, r) => {
-    if (!postOnly(q)) return sendJson(r, 405, { ok: false, error: 'use POST' })
-    const body = await readBody(q) as { force?: boolean; day?: string; peakBypass?: boolean }
-    const day = /^\d{4}-\d{2}-\d{2}$/.test(body?.day || '') ? body!.day : undefined
-    // fire-and-forget：大 digestItems 下 LLM 全链路远超 HTTP 请求超时，
-    // 改为立即返回 + 前端轮询 /digest-progress 收尾；peakBypass=高峰「仍执行」
-    deps.runDigest(!!body?.force, day, { peakBypass: body?.peakBypass === true }).catch(() => { /* 错误经 progress/degraded 可见 */ })
-    sendJson(r, 200, { ok: true, started: true })
-  }) }))
-  // P7 导出/导入：NDJSON 流式 bundle + .db 快照
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/export`, handler: guard(async (q, r) => {
-    const st = deps.store as { exportNdjson?: (f: string, d: string, s?: string) => Promise<number>; snapshot?: (f: string) => void }
-    if (!st.exportNdjson) return sendJson(r, 400, { ok: false, error: 'sqlite backend required' })
-    const u = new URL(q.url || '', 'http://x')
-    const kind = u.searchParams.get('kind') || 'ndjson' // ndjson | db
-    const scope = (u.searchParams.get('scope') || 'all') as 'all' | 'items' | 'digests'
-    const dir = join(dirname(deps.store.path), 'exports')
-    const file = join(dir, kind === 'db' ? `store-${Date.now()}.db` : `rss-export-${Date.now()}.ndjson`)
-    if (kind === 'db') { st.snapshot!(file); return sendJson(r, 200, { ok: true, file }) }
-    const n = await st.exportNdjson(file, deps.digestsDir, scope)
-    sendJson(r, 200, { ok: true, file, items: n })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/import`, handler: guard(async (q, r) => {
-    if (q.method !== 'POST') { r.statusCode = 405; r.end(); return }
-    const st = deps.store as { importNdjson?: (f: string, d: string) => Promise<{ items: number; sources: number; digests: number }> }
-    if (!st.importNdjson) return sendJson(r, 400, { ok: false, error: 'sqlite backend required' })
-    const body = await readBody(q) as { path?: string }
-    if (!body.path) return sendJson(r, 400, { ok: false, error: 'path required' })
-    // 只吃 NDJSON 导出（audit P2）：前端无此入口、路径全凭请求给定——扩展名门控防任意文件被当 NDJSON 解析
-    if (!/\.(ndjson|jsonl)$/i.test(body.path)) return sendJson(r, 400, { ok: false, error: '导入文件必须是 .ndjson/.jsonl' })
-    const counts = await st.importNdjson(body.path, deps.digestsDir)
-    sendJson(r, 200, { ok: true, ...counts })
-  }) }))
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/api/status`, handler: guard((q, r) => {
-    if (new URL(q.url || '', 'http://x').searchParams.get('act') === '1') deps.onGesture?.()
-    sendJson(r, 200, { ok: true, ...deps.svc.status() })
-  }) }))
 
   return () => disposers.forEach((d) => d())
 }

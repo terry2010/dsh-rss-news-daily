@@ -156,12 +156,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const mkRes = () => ({ statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v }, end(b) { this.body = b ?? '' } })
-const mkReq = (method, url, body) => ({
-  method, url, headers: {},
-  on(ev, cb) { if (ev === 'end') setImmediate(cb); if (ev === 'data' && body !== undefined) cb(Buffer.from(JSON.stringify(body))) },
-})
-const findH = (regs, path, kind = 'exact') => regs.find((r) => r.path === path && r.kind === kind)?.handler
+import { mountApiForTest } from './conn-test-helper.mjs'
 
 const mkBriefDeps = async () => {
   const { Store } = await import('../lib/core/store.js')
@@ -184,24 +179,16 @@ const mkBriefDeps = async () => {
 }
 
 test('api: /brief-types GET 未配置返回内置时段快报；POST 新增固化全表', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkBriefDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
+  const call = await mountApiForTest(deps)
 
-  const exact = findH(regs, '/dsh-rss-news-daily/api/brief-types')
-  const prefix = findH(regs, '/dsh-rss-news-daily/api/brief-types', 'prefix')
-  assert.ok(exact && prefix)
-
-  let res = mkRes()
-  await exact(mkReq('GET', '/dsh-rss-news-daily/api/brief-types'), res)
+  let res = await call('GET', '/brief-types')
   let out = JSON.parse(res.body)
   assert.equal(out.types.length, 1)
   assert.equal(out.types[0].id, 'hourly')
   assert.equal(out.types[0].scheduleText, '每小时第 0 分')
 
-  res = mkRes()
-  await exact(mkReq('POST', '/dsh-rss-news-daily/api/brief-types', { name: 'AI 速递', schedule: { kind: 'hourly', minute: 15 }, minScore: 7, maxItems: 20, keywords: ['大模型'], focus: '只看发布' }), res)
+  res = await call('POST', '/brief-types', { action: 'add', name: 'AI 速递', schedule: { kind: 'hourly', minute: 15 }, minScore: 7, maxItems: 20, keywords: ['大模型'], focus: '只看发布' })
   out = JSON.parse(res.body)
   assert.equal(out.ok, true)
   assert.match(out.type.id, /^bt_/)
@@ -209,64 +196,50 @@ test('api: /brief-types GET 未配置返回内置时段快报；POST 新增固�
   assert.equal(deps.prefs.get().briefTypes.length, 2)
 
   // PATCH 改名+停用
-  res = mkRes()
-  await prefix(mkReq('PATCH', `/dsh-rss-news-daily/api/brief-types/${out.type.id}`, { enabled: false, minScore: 8 }), res)
+  res = await call('POST', '/brief-types', { action: 'patch', id: out.type.id, enabled: false, minScore: 8 })
   const patched = JSON.parse(res.body)
   assert.equal(patched.type.enabled, false)
   assert.equal(patched.type.minScore, 8)
 
   // DELETE 删掉自定义，剩内置
-  res = mkRes()
-  await prefix(mkReq('DELETE', `/dsh-rss-news-daily/api/brief-types/${patched.type.id}`), res)
+  res = await call('POST', '/brief-types', { action: 'delete', id: patched.type.id })
   assert.equal(JSON.parse(res.body).ok, true)
   assert.equal(deps.prefs.get().briefTypes.length, 1)
 
   // POST 空名 → 400
-  res = mkRes()
-  await exact(mkReq('POST', '/dsh-rss-news-daily/api/brief-types', { name: '  ' }), res)
+  res = await call('POST', '/brief-types', { action: 'add', name: '  ' })
   assert.equal(res.statusCode, 400)
 })
 
 test('api: /briefs all=合并视图按节倒序；type=<id>=单类型直读；已删类型文件仍可读', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkBriefDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
+  const call = await mountApiForTest(deps)
 
   const day = '2026-03-01'
   writeFileSync(join(deps.digestsDir, `${day}-hourly.md`), '# 时段快报\n\n## 09:00 时段快报\n\n- a\n')
   mkdirSync(join(deps.digestsDir, 'briefs'))
   writeFileSync(join(deps.digestsDir, 'briefs', `${day}-bt_x.md`), '# AI 速递\n\n## 10:30 AI 速递\n\n- b\n')
 
-  const h = findH(regs, '/dsh-rss-news-daily/api/briefs')
-  let res = mkRes()
-  await h(mkReq('GET', `/dsh-rss-news-daily/api/briefs?day=${day}&type=all`), res)
+  let res = await call('GET', `/briefs?day=${day}&type=all`)
   let out = JSON.parse(res.body)
   const order = [...out.markdown.matchAll(/^## (\d{2}:\d{2})/gm)].map((m) => m[1])
   assert.deepEqual(order, ['10:30', '09:00'])
 
-  res = mkRes()
-  await h(mkReq('GET', `/dsh-rss-news-daily/api/briefs?day=${day}&type=bt_x`), res)
+  res = await call('GET', `/briefs?day=${day}&type=bt_x`)
   out = JSON.parse(res.body)
   assert.match(out.markdown, /## 10:30 AI 速递/)
 
-  res = mkRes()
-  await h(mkReq('GET', `/dsh-rss-news-daily/api/briefs?day=${day}&type=hourly`), res)
+  res = await call('GET', `/briefs?day=${day}&type=hourly`)
   assert.match(JSON.parse(res.body).markdown, /## 09:00 时段快报/)
 
-  res = mkRes()
-  await h(mkReq('GET', `/dsh-rss-news-daily/api/briefs?day=1999-01-01&type=all`), res)
+  res = await call('GET', `/briefs?day=1999-01-01&type=all`)
   assert.equal(res.statusCode, 404)
 })
 
 test('api: /brief-run 透传 type/holdInPeak/peakBypass 给 svc.runBriefNow', async () => {
-  const { mountApi } = await import('../lib/api.js')
   const deps = await mkBriefDeps()
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/brief-run')
-  const res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/brief-run', { type: 'bt_ai', holdInPeak: true, peakBypass: false }), res)
+  const call = await mountApiForTest(deps)
+  const res = await call('POST', '/brief-run', { type: 'bt_ai', holdInPeak: true, peakBypass: false })
   const out = JSON.parse(res.body)
   assert.equal(out.ok, true)
   assert.deepEqual(deps._ran[0], { sel: 'bt_ai', opts: { holdInPeak: true, peakBypass: false } })

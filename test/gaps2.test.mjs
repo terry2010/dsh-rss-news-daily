@@ -4,11 +4,6 @@ import { mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const mkRes = () => ({ statusCode: 0, headers: {}, body: '', setHeader(k, v) { this.headers[k] = v }, end(b) { this.body = b ?? '' } })
-const mkReq = (method, url, body) => ({
-  method, url, headers: {},
-  on(ev, cb) { if (ev === 'data' && body !== undefined) cb(Buffer.from(JSON.stringify(body))); if (ev === 'end') setImmediate(cb) },
-})
 const json = (r) => JSON.parse(r.body)
 const mkStore = async () => {
   const { SqliteStore } = await import('../lib/core/sqlite-store.js')
@@ -20,8 +15,6 @@ const mkItem = (id, over = {}) => ({
   publishedAt: '2026-01-01', fetchedAt: new Date().toISOString(), hash: `h${id}`, digestedDay: '',
   topic: 'AI', score: 0, reasons: [], state: { read: false, hidden: false, liked: 0 }, ...over,
 })
-const findH = (regs, path) => regs.find((r) => r.path === path)?.handler
-const findPrefix = (regs, path) => regs.filter((r) => r.kind === 'prefix').find((r) => r.path === path)?.handler
 const mkDeps = async (svcOver = {}) => {
   const { PrefsStore } = await import('../lib/core/prefs.js')
   const prefs = new PrefsStore(join(mkdtempSync(join(tmpdir(), 'rnd-g2p-')), 'p.json'))
@@ -47,29 +40,25 @@ const mkDeps = async (svcOver = {}) => {
   return { prefs, store, svc, calls, digestsDir }
 }
 const mount = async (deps) => {
-  const { mountApi } = await import('../lib/api.js')
-  const regs = []
-  mountApi({ register: (o) => { regs.push(o); return () => {} } }, {
+  const { mountApiForTest } = await import('./conn-test-helper.mjs')
+  return mountApiForTest({
     store: deps.store, prefs: deps.prefs, svc: deps.svc, readerPageSize: 50, digestsDir: deps.digestsDir, timezone: '',
     runDigest: deps.svc.runDigest, fetchTest: deps.svc.fetchTest,
   })
-  return regs
 }
 
 // ---- api /sources ----
 
 test('api /sources: GET 列表+POST 新增+PATCH 动作', async () => {
   const deps = await mkDeps()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/sources')
-  const hp = findPrefix(regs, '/dsh-rss-news-daily/api/sources')
-  let res = mkRes(); await h(mkReq('GET', '/dsh-rss-news-daily/api/sources'), res)
+  const call = await mount(deps)
+  let res = await call('GET', '/sources')
   assert.equal(json(res).ok, true)
-  res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/sources', { url: 'https://u/f', title: 'U' }), res)
+  res = await call('POST', '/sources', { action: 'add', url: 'https://u/f', title: 'U' })
   assert.deepEqual(deps.calls[0], ['addSource', { url: 'https://u/f', title: 'U', category: undefined }])
-  res = mkRes(); await hp(mkReq('PATCH', '/dsh-rss-news-daily/api/sources/u1', { action: 'retry' }), res)
+  res = await call('POST', '/sources', { action: 'retry', id: 'u1' })
   assert.deepEqual(deps.calls[1], ['retrySource', 'u1'])
-  res = mkRes(); await hp(mkReq('PATCH', '/dsh-rss-news-daily/api/sources/u1', { enabled: false }), res)
+  res = await call('POST', '/sources', { action: 'patch', id: 'u1', enabled: false })
   assert.equal(json(res).ok, true)
 })
 
@@ -77,26 +66,23 @@ test('api /sources: GET 列表+POST 新增+PATCH 动作', async () => {
 
 test('api /tune POST → svc.tune', async () => {
   const deps = await mkDeps()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/tune')
-  const res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/tune', { text: '多推AI' }), res)
+  const call = await mount(deps)
+  const res = await call('POST', '/tune', { text: '多推AI' })
   assert.equal(json(res).ok, true)
 })
 
 test('api /schedule GET+POST 存调度', async () => {
   const deps = await mkDeps()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/schedule')
-  const res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/schedule', { digestTimes: ['08:00'], fetchTimes: ['12:00'], intervalMinutes: 30 }), res)
+  const call = await mount(deps)
+  const res = await call('POST', '/schedule', { digestTimes: ['08:00'], fetchTimes: ['12:00'], intervalMinutes: 30 })
   assert.equal(json(res).ok, true)
   assert.equal(deps.prefs.get().schedule?.intervalMinutes, 30)
 })
 
 test('api /llm GET 返回配置投影', async () => {
   const deps = await mkDeps()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/llm')
-  const res = mkRes(); await h(mkReq('GET', '/dsh-rss-news-daily/api/llm'), res)
+  const call = await mount(deps)
+  const res = await call('GET', '/llm')
   assert.equal(json(res).ok, true)
 })
 
@@ -104,9 +90,8 @@ test('api /llm GET 返回配置投影', async () => {
 
 test('api /opml POST 导入+解析失败 400', async () => {
   const deps = await mkDeps()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/opml')
-  const res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/opml', { opml: '<opml/>' }), res)
+  const call = await mount(deps)
+  const res = await call('POST', '/opml', { opml: '<opml/>' })
   assert.equal(json(res).ok, true)
 })
 // === PART 1 END ===
@@ -116,9 +101,8 @@ test('api /opml POST 导入+解析失败 400', async () => {
 test('api /fetch POST fire-and-forget: 立即返回 started,参数转发', async () => {
   const got = []
   const deps = await mkDeps({ runFetch: async (force, onlyFailed, opts) => { got.push({ force, onlyFailed, opts }); return {} } })
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/fetch')
-  const res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/fetch', { force: true, source: 's1' }), res)
+  const call = await mount(deps)
+  const res = await call('POST', '/fetch', { force: true, source: 's1' })
   assert.equal(json(res).started, true) // fire-and-forget 立即返回
   await new Promise((r) => setTimeout(r, 20))
   assert.deepEqual(got[0], { force: true, onlyFailed: false, opts: { source: 's1', category: undefined } })
@@ -126,9 +110,8 @@ test('api /fetch POST fire-and-forget: 立即返回 started,参数转发', async
 
 test('api /fetch-cancel POST → svc.cancelFetch', async () => {
   const deps = await mkDeps()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/fetch-cancel')
-  const res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/fetch-cancel', {}), res)
+  const call = await mount(deps)
+  const res = await call('POST', '/fetch-cancel', {})
   assert.equal(json(res).ok, true)
 })
 
@@ -139,13 +122,10 @@ test('api /items/clear: 清空条目并归零本次计数，保留订阅源/偏�
   deps.store.meta.lastFetchAdded = 2
   deps.prefs.save({ topics: { AI: 1.5 } })
   await deps.store.save()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/items/clear')
-  let res = mkRes()
-  await h(mkReq('GET', '/dsh-rss-news-daily/api/items/clear'), res)
+  const call = await mount(deps)
+  let res = await call('GET', '/items/clear')
   assert.equal(res.statusCode, 405)
-  res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/items/clear', {}), res)
+  res = await call('POST', '/items/clear', {})
   assert.deepEqual(json(res), { ok: true, deleted: 2 })
   assert.equal(deps.store.count(), 0)
   assert.equal(deps.store.queryItems({ q: 'T-clear' }).total, 0)
@@ -160,28 +140,23 @@ test('api /digests/clear: 仅删 Markdown，保留索引及其他文件；空目
   writeFileSync(join(deps.digestsDir, '2026-10-29-hourly.md'), '# hourly')
   writeFileSync(join(deps.digestsDir, 'index.json'), '{}')
   writeFileSync(join(deps.digestsDir, 'notes.txt'), 'keep')
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/digests/clear')
-  let res = mkRes()
-  await h(mkReq('GET', '/dsh-rss-news-daily/api/digests/clear'), res)
+  const call = await mount(deps)
+  let res = await call('GET', '/digests/clear')
   assert.equal(res.statusCode, 405)
-  res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/digests/clear', {}), res)
+  res = await call('POST', '/digests/clear', {})
   assert.deepEqual(json(res), { ok: true, deleted: 2 })
   assert.deepEqual(readdirSync(deps.digestsDir).sort(), ['index.json', 'notes.txt'])
   const empty = await mkDeps()
-  const emptyRegs = await mount(empty)
-  res = mkRes()
-  await findH(emptyRegs, '/dsh-rss-news-daily/api/digests/clear')(mkReq('POST', '/dsh-rss-news-daily/api/digests/clear', {}), res)
+  const emptyCall = await mount(empty)
+  res = await emptyCall('POST', '/digests/clear', {})
   assert.deepEqual(json(res), { ok: true, deleted: 0 })
 })
 
 test('api /digest-run POST 转发 day/force', async () => {
   const got = []
   const deps = await mkDeps({ runDigest: async (force, day) => { got.push({ force, day }); return {} } })
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/digest-run')
-  const res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/digest-run', { force: true, day: '2026-10-20' }), res)
+  const call = await mount(deps)
+  const res = await call('POST', '/digest-run', { force: true, day: '2026-10-20' })
   assert.equal(json(res).ok, true)
   assert.equal(got[0]?.day, '2026-10-20')
   assert.equal(got[0]?.force, true)
@@ -189,17 +164,15 @@ test('api /digest-run POST 转发 day/force', async () => {
 
 test('api /digest-stop POST → svc.stopDigest', async () => {
   const deps = await mkDeps()
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/digest-stop')
-  const res = mkRes(); await h(mkReq('POST', '/dsh-rss-news-daily/api/digest-stop', {}), res)
+  const call = await mount(deps)
+  const res = await call('POST', '/digest-stop', {})
   assert.equal(json(res).ok, true)
 })
 
 test('api /digest-progress GET 透传 svc', async () => {
   const deps = await mkDeps({ digestProgress: async () => ({ running: true, done: 3, total: 9, stage: 'summaries' }) })
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/digest-progress')
-  const res = mkRes(); await h(mkReq('GET', '/dsh-rss-news-daily/api/digest-progress'), res)
+  const call = await mount(deps)
+  const res = await call('GET', '/digest-progress')
   assert.equal(json(res).done, 3)
 })
 
@@ -208,18 +181,14 @@ test('api /digest-progress GET 透传 svc', async () => {
 test('api /feedback: read/hide/like/translate 各动作', async () => {
   const deps = await mkDeps()
   deps.store.addItems([mkItem('a')])
-  const regs = await mount(deps)
-  const h = findH(regs, '/dsh-rss-news-daily/api/feedback')
+  const call = await mount(deps)
   for (const action of ['read', 'hide', 'like']) {
-    const res = mkRes()
-    await h(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'a', action }), res)
+    const res = await call('POST', '/feedback', { id: 'a', action })
     assert.equal(json(res).ok, true, action)
   }
-  const res = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'a', action: 'translate' }), res)
+  const res = await call('POST', '/feedback', { id: 'a', action: 'translate' })
   assert.equal(json(res).ok, true)
-  const res404 = mkRes()
-  await h(mkReq('POST', '/dsh-rss-news-daily/api/feedback', { id: 'nope', action: 'read' }), res404)
+  const res404 = await call('POST', '/feedback', { id: 'nope', action: 'read' })
   assert.equal(res404.statusCode, 404)
 })
 
