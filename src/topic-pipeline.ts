@@ -349,12 +349,22 @@ export async function writeTopicsIndex(digestsDir: string, topics: TopicMeta[]):
   await rename(tmp, file)
 }
 
-export async function upsertTopicMeta(digestsDir: string, meta: TopicMeta): Promise<void> {
-  const list = await readTopicsIndex(digestsDir)
-  const i = list.findIndex((m) => m.id === meta.id)
-  if (i >= 0) list[i] = meta
-  else list.unshift(meta) // 新专题排最前
-  await writeTopicsIndex(digestsDir, list)
+// meta 写串行化：upsert 是读改写整本索引，并发写会按读快照互相覆盖
+// （取消的 catch 写盖住后启动任务的 generating 写→盘上永远停 queued）
+const upsertChains = new Map<string, Promise<void>>()
+
+export function upsertTopicMeta(digestsDir: string, meta: TopicMeta): Promise<void> {
+  const run = async () => {
+    const list = await readTopicsIndex(digestsDir)
+    const i = list.findIndex((m) => m.id === meta.id)
+    if (i >= 0) list[i] = meta
+    else list.unshift(meta) // 新专题排最前
+    await writeTopicsIndex(digestsDir, list)
+  }
+  const prev = upsertChains.get(digestsDir) ?? Promise.resolve()
+  const next = prev.then(run, run)
+  upsertChains.set(digestsDir, next)
+  return next
 }
 
 /** 懒修复宽限期：状态翻转与落盘存在异步窗口（取消摘队/start 开跑），

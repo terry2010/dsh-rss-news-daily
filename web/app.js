@@ -322,8 +322,8 @@ function itemHtml(i) {
       ${(() => { if (st.stubLead || i.aiSummary || state.tlHidden?.has(i.id)) return ''; const t = (st.translation || '').trim(); const nl = t.indexOf('\n'); const body = nl > 0 ? t.slice(nl).replace(/\s+/g, ' ').trim() : t; return body && nl > 0 ? `<div class="item-lead item-tl-body">译: ${esc(body.slice(0, 240))}</div>` : '' })()}
       <div class="item-actions">
         <button data-act="${st.read ? 'unread' : 'read'}" data-id="${esc(i.id)}" title="${st.read ? '标为未读（展开简介）' : '标为已读（收起简介）'}">${st.read ? '◉' : '✓'}</button>
-        <button data-act="${st.liked === 1 ? 'unlike' : 'like'}" data-id="${esc(i.id)}" title="推荐学习：以后多推同类">👍</button>
-        <button data-act="dislike" data-id="${esc(i.id)}" title="少推学习：以后少推同类">👎</button>
+        <button class="${st.liked === 1 ? 'act-on-like' : ''}" data-act="${st.liked === 1 ? 'unlike' : 'like'}" data-id="${esc(i.id)}" title="${st.liked === 1 ? '已赞（点击取消）': '推荐学习：以后多推同类'}">👍</button>
+        <button class="${st.liked === -1 ? 'act-on-dislike' : ''}" data-act="dislike" data-id="${esc(i.id)}" title="${st.liked === -1 ? '已标记少推': '少推学习：以后少推同类'}">👎</button>
         <button data-act="hide" data-id="${esc(i.id)}" title="从列表隐藏">✕</button>
         <button data-act="copy" data-id="${esc(i.id)}" data-link="${esc(safeUrl(i.link))}" title="复制链接">⧉</button>
       </div>
@@ -1801,11 +1801,14 @@ $('#srcList').addEventListener('click', async (e) => {
     if (btn.dataset.srcAct === 'toggle') {
       await post('/sources', { action: 'patch', id, enabled: btn.dataset.en === '1' })
     } else if (btn.dataset.srcAct === 'retry') {
-      // 按钮即时的忙碌反馈：先 ⏳ 再发请求——用户点下去立刻知道受理了
-      const origText = btn.textContent
+      // 按钮即时忙碌态：独立 dataset.retrying 标记——不用 fetching，避免被 markFetchingSrc 的整表重置盖掉
+      btn.dataset.origText = btn.textContent; btn.dataset.retrying = '1'
       btn.disabled = true; btn.textContent = '⏳ 抓取中'
-      const restoreBtn = () => { btn.disabled = false; btn.textContent = origText }
-      await post('/sources', { action: 'retry', id })
+      const restoreBtn = () => {
+        btn.disabled = false
+        btn.textContent = btn.dataset.origText || '↻ 抓取'; delete btn.dataset.retrying; delete btn.dataset.origText
+      }
+      try { await post('/sources', { action: 'retry', id }) } catch (e) { restoreBtn(); throw e }
       toast('已开始抓取该源（含翻译/评分，完成后自动刷新）…')
       let sawRunning = false
       const poll = setInterval(async () => {

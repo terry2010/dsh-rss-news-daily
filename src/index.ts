@@ -39,7 +39,7 @@ import { listTopics, newTopicId, queryTopicCandidatesA, runTopicPipeline, topicK
 import type { TopicMeta, TopicParams } from './topic-pipeline.js'
 import { mountStatic } from './api.js'
 import { injectConnApi } from './conn-api.js'
-import { parseTune } from './core/tune.js'
+import { parseTune, parseTuneWithLlm, type TuneLlmFn } from './core/tune.js'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { digestFileName } from './digest.js'
@@ -955,7 +955,19 @@ export function apply(ctx: Context, config: ConfigType) {
     },
     briefsChanged, // prefs.briefTypes 变更后由 api 调用：重挂调度钟
     tune: async (text) => {
-      const r = parseTune(text, prefs.get())
+      // LLM 优先：正则只懂固定句式，"不要有教程进入快报"类自然语言会被正则误解出垃圾目标
+      let r: ReturnType<typeof parseTune> | undefined
+      if (llmRuntime) {
+        try {
+          const tuneClient = new DshLlmClient(llmRuntime, pickRoute(), log, 'tune')
+          const llmFn: TuneLlmFn = async (system, user) =>
+            tuneClient.generateText({ system, prompt: user, purpose: 'tune', maxTokens: 512, timeoutMs: config.llm.timeoutMs })
+          const lr = await parseTuneWithLlm(text, prefs.get(), llmFn)
+          if (lr.ok) r = lr
+          else log.info(`tune llm fallback to regex: ${lr.error}`)
+        } catch (e) { log.warn(`tune llm failed, fallback to regex: ${(e as Error).message}`) }
+      }
+      if (!r) r = parseTune(text, prefs.get())
       if (!r.ok) return { ok: false, actions: [], error: r.error }
       if (r.patch) prefs.applyTune(text, r.actions.map((a) => `${a.kind}:${a.target}`), r.patch)
       return { ok: true, actions: r.actions.map((a) => `${a.kind}:${a.target}${a.factor ? `×${a.factor}` : ''}`) }
