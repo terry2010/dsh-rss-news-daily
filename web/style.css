@@ -189,6 +189,9 @@ label[for=testUrl].f { max-width: 345px; }
 .item:hover .item-actions, .item:focus-within .item-actions { opacity: 1; pointer-events: auto; }
 .item-actions button { border: none; box-shadow: none; background: transparent; height: 1.83em; min-width: 2.17em; padding: 0 .5em; font-size: .86em; color: var(--dim); border-radius: var(--r-sm); }
 .item-actions button:hover { background: var(--active); color: var(--fg); }
+/* 状态化按钮：已赞/已踩——必须排在 :hover 规则之后（同特异性，靠源序覆盖 hover 底色） */
+.item-actions button.act-on-like, .item-actions button.act-on-like:hover { background: color-mix(in srgb, var(--ok) 26%, transparent); color: var(--ok); }
+.item-actions button.act-on-dislike, .item-actions button.act-on-dislike:hover { background: color-mix(in srgb, var(--err) 22%, transparent); color: var(--err); }
 .itemlist.archive .item-actions, .itemlist.archive .find-btn { display: none !important; } /* 档案只读 */
 
 /* ---- 骨架屏 ---- */
