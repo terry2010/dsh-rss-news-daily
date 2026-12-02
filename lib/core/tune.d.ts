@@ -31,6 +31,19 @@ export declare function learnFromFeedback(prefs: Prefs, item: {
     patch: Prefs;
     learned: string[];
 };
+/**
+ * 反馈学习的逆操作：取消赞/踩时把当时乘上的因子除回去。
+ * 逆乘而非快照恢复——中途若用户又调教过同一键，调教效果按比例保留
+ * （快照恢复会连调教一起吞掉）。rounding/clamp 边缘有 ±0.01 级残差，权重系统可容忍。
+ */
+export declare function unlearnFromFeedback(prefs: Prefs, item: {
+    topic: string;
+    title: string;
+    sourceId: string;
+}, wasAction: 'like' | 'dislike'): {
+    patch: Prefs;
+    learned: string[];
+};
 /** 最小 LLM 依赖形状：调用方把宿主 client 包成这个签名传入（测试可假造）。 */
 export type TuneLlmFn = (system: string, user: string) => Promise<string>;
 /** 从模型输出提取 JSON 数组（容忍前后废话/代码围栏）。 */

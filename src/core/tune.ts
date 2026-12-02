@@ -137,6 +137,39 @@ export function learnFromFeedback(
 
   return { patch, learned }
 }
+
+/**
+ * 反馈学习的逆操作：取消赞/踩时把当时乘上的因子除回去。
+ * 逆乘而非快照恢复——中途若用户又调教过同一键，调教效果按比例保留
+ * （快照恢复会连调教一起吞掉）。rounding/clamp 边缘有 ±0.01 级残差，权重系统可容忍。
+ */
+export function unlearnFromFeedback(
+  prefs: Prefs,
+  item: { topic: string; title: string; sourceId: string },
+  wasAction: 'like' | 'dislike',
+): { patch: Prefs; learned: string[] } {
+  const patch: Prefs = {
+    topics: { ...prefs.topics },
+    keywords: { ...prefs.keywords },
+    bannedKeywords: [...prefs.bannedKeywords],
+    sourceWeight: { ...prefs.sourceWeight },
+  }
+  const learned: string[] = []
+  const up = wasAction === 'like'
+  const topicF = up ? 1 / 1.1 : 1 / 0.9
+  const kwF = up ? 1 / 1.15 : 1 / 0.87
+  const srcF = up ? 1 / 1.05 : 1 / 0.95
+
+  if (item.topic) { bump(patch.topics, item.topic, topicF); learned.push(`topic:${item.topic}÷${up ? 1.1 : 0.9}`) }
+  for (const kw of extractKeywords(item.title)) {
+    bump(patch.keywords, kw, kwF)
+    learned.push(`kw:${kw}÷${up ? 1.15 : 0.87}`)
+  }
+  bump(patch.sourceWeight, item.sourceId, srcF)
+  learned.push(`src:${item.sourceId.slice(0, 24)}÷${up ? 1.05 : 0.95}`)
+
+  return { patch, learned }
+}
 // ==== LLM 增强调教：自然语言自由表述 → 结构化动作（正则听不懂的句式交给模型） ====
 
 /** 最小 LLM 依赖形状：调用方把宿主 client 包成这个签名传入（测试可假造）。 */

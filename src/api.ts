@@ -17,7 +17,7 @@ import type { StoreLike } from './core/store.js'
 import type { PrefsStore } from './core/prefs.js'
 import type { NewsService } from './tools.js'
 import { zonedDayKey } from './core/time.js'
-import { learnFromFeedback } from './core/tune.js'
+import { learnFromFeedback, unlearnFromFeedback } from './core/tune.js'
 import { normalizeTopicParams, listTopics, deleteTopic, exportTopic, topicsDirOf, type TopicParams } from './topic-pipeline.js'
 import { briefFileFor, briefScheduleText, briefsDirOf, mergeBriefMarkdown, newBriefTypeId, normalizeBriefType, normalizeBriefTypes, resolveBriefTypes } from './brief-types.js'
 import type { BriefType } from './brief-types.js'
@@ -381,6 +381,7 @@ export function apiFeedback(deps: ApiDeps) {
     const item = (deps.store as { getItem?: (id: string) => (typeof deps.store.items)[number] | undefined }).getItem?.(body.id ?? '')
       ?? deps.store.items.find((i) => i.id === body.id)
     if (!item) return sendJson(res, 404, { ok: false, error: 'item not found' })
+    const wasLiked = item.state.liked // unlike 前快照：决定撤销的是赞的学习还是踩的学习
     switch (body.action) {
       case 'read': item.state.read = true; break
       case 'unread': item.state.read = false; break
@@ -400,6 +401,12 @@ export function apiFeedback(deps: ApiDeps) {
     // 反馈学习：👍/👎 直接微调偏好权重（不进 tuningHistory——反馈不是显式调教）
     if (body.action === 'like' || body.action === 'dislike') {
       const { patch, learned } = learnFromFeedback(deps.prefs.get(), item, body.action)
+      deps.prefs.save(patch)
+      return sendJson(res, 200, { ok: true, state: item.state, learned })
+    }
+    // 取消赞/踩：连同反馈学习一起撤销（逆乘还原，中途调教按比例保留）
+    if (body.action === 'unlike' && (wasLiked === 1 || wasLiked === -1)) {
+      const { patch, learned } = unlearnFromFeedback(deps.prefs.get(), item, wasLiked === 1 ? 'like' : 'dislike')
       deps.prefs.save(patch)
       return sendJson(res, 200, { ok: true, state: item.state, learned })
     }

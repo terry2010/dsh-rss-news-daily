@@ -39,14 +39,13 @@ import { listTopics, newTopicId, queryTopicCandidatesA, runTopicPipeline, topicK
 import type { TopicMeta, TopicParams } from './topic-pipeline.js'
 import { mountStatic } from './api.js'
 import { injectConnApi } from './conn-api.js'
-import { parseTune, parseTuneWithLlm, type TuneLlmFn } from './core/tune.js'
+import { parseTune, parseTuneWithLlm, learnFromFeedback, unlearnFromFeedback, type TuneLlmFn } from './core/tune.js'
 import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { digestFileName } from './digest.js'
 import { applyPendingRestore, backupDirOf, runBackupZip } from './backup.js'
 import { desktopNotify } from './notify.js'
 import { normalizeUrl } from './service.js'
-import { learnFromFeedback } from './core/tune.js'
 import { zonedDayKey, zonedDayBounds } from './core/time.js'
 import { scoreAndSelect } from './core/scorer.js'
 import { probeSqlite, SqliteStore } from './core/sqlite-store.js'
@@ -1003,6 +1002,7 @@ export function apply(ctx: Context, config: ConfigType) {
       // getItem 回退（audit P3）：窗口外条目经 tools 路径照常可操作，与 apiFeedback 同口径
       const item = (store as { getItem?: (id: string) => FeedItem | undefined }).getItem?.(id) ?? store.items.find((i) => i.id === id)
       if (!item) return { ok: false, error: 'item not found' }
+      const wasLiked = item.state.liked // unlike 前快照：决定撤销赞的学习还是踩的学习
       switch (action) {
         case 'read': item.state.read = true; break
         case 'unread': item.state.read = false; break
@@ -1016,6 +1016,12 @@ export function apply(ctx: Context, config: ConfigType) {
       await store.save()
       if (action === 'like' || action === 'dislike') {
         const { patch, learned } = learnFromFeedback(prefs.get(), item, action)
+        prefs.save(patch)
+        return { ok: true, learned }
+      }
+      // 取消赞/踩：连同反馈学习一起撤销（与 apiFeedback 同口径）
+      if (action === 'unlike' && (wasLiked === 1 || wasLiked === -1)) {
+        const { patch, learned } = unlearnFromFeedback(prefs.get(), item, wasLiked === 1 ? 'like' : 'dislike')
         prefs.save(patch)
         return { ok: true, learned }
       }
