@@ -46,7 +46,11 @@ test('notify: darwin 有 helper 走 helper，带点击 URL 与接力标记', asy
   desktopNotify('标题', '正文', { url: 'dsh://open', flagFile: '/tmp/pv.json' }, { spawn, platform: 'darwin', helperBin: bin })
   assert.equal(spawn.calls.length, 1)
   assert.equal(spawn.calls[0].cmd, bin)
-  assert.deepEqual(spawn.calls[0].args, ['标题', '正文', 'dsh://open', '/tmp/pv.json'])
+  assert.deepEqual(spawn.calls[0].args, ['标题', '正文', 'dsh://open', '/tmp/pv.json', ''])
+  // flagKind 透传为第 5 参（伴随视图接力）
+  const spawn2 = mkSpawn()
+  desktopNotify('t', 'b', { url: 'dsh://open', flagFile: '/tmp/pv.json', flagKind: 'view:dsh-rss-news-flash-kuaixun' }, { spawn: spawn2, platform: 'darwin', helperBin: bin })
+  assert.deepEqual(spawn2.calls[0].args, ['t', 'b', 'dsh://open', '/tmp/pv.json', 'view:dsh-rss-news-flash-kuaixun'])
   assert.equal(spawn.calls[0].opts.detached, true)
   assert.equal(spawn.calls[0].unrefed, true)
 })

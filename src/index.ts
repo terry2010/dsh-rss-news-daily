@@ -329,11 +329,17 @@ export function apply(ctx: Context, config: ConfigType) {
   // （如 '/dsh-news-kuaixun/'）。pending-view 接力标记只支持快报视图，这里直接给可点 URL。
   sourceHub?.setNotifier((title, body, path) => {
     if (!prefs.get().notifyDesktop) return
-    let click: { url?: string } = {}
-    try {
-      const o = wsGetOrigin?.()
-      if (o && path) click = { url: `${o.replace(/\/+$/, '')}${path}` }
-    } catch { /* 未 listen 则无点击 */ }
+    let click: { url?: string; flagFile?: string; flagKind?: string } = {}
+    if (isDesktopHost()) {
+      // desktop：深链唤起主窗口 + 接力标记切到伴随视图 tab（path '/dsh-rss-news-flash-kuaixun/' → view id 'dsh-rss-news-flash-kuaixun'）
+      const viewId = (path ?? '').replace(/^\/+|\/+$/g, '')
+      click = { url: 'dsh://open', flagFile: pendingViewFile, flagKind: viewId ? `view:${viewId}` : 'hourly' }
+    } else {
+      try {
+        const o = wsGetOrigin?.()
+        if (o && path) click = { url: `${o.replace(/\/+$/, '')}${path}` }
+      } catch { /* 未 listen 则无点击 */ }
+    }
     desktopNotify(title, body.replace(/\s+/g, ' ').slice(0, 500), click)
   })
   // en-GB + hour12:false 的 ICU 怪癖：子夜时段可能产 '24:04'（time.ts 的 readParts/minutesOfDay 均已 %24 防御）。
@@ -1227,17 +1233,18 @@ export function apply(ctx: Context, config: ConfigType) {
   const enqueueTopicTask = (meta: TopicMeta, opts?: { peakBypass?: boolean }) => taskQ.enqueue({
     id: `topic:${meta.id}`, kind: 'topic', label: `专题·${meta.title || meta.id}`, queuedAt: Date.now(),
     peakBypass: opts?.peakBypass,
-    start: () => {
+    start: async () => {
       meta.status = 'generating'
       meta.updatedAt = new Date().toISOString()
-      void upsertTopicMeta(join(dataDir, 'digests'), meta).catch(() => {})
+      // 落盘再发射：异步甩写与列表懒修复竞态——读到盘上 queued 而内存已开跑会误修成「排队被进程重启中断」
+      await upsertTopicMeta(join(dataDir, 'digests'), meta).catch(() => {})
       return launchTopic(meta)
     },
     cancel: () => { if (topicProg.id === meta.id) topicAbort?.abort() },
     onCancelQueued: () => {
       meta.status = 'error'; meta.error = '排队中已取消'; meta.updatedAt = new Date().toISOString()
       void upsertTopicMeta(join(dataDir, 'digests'), meta).catch(() => {})
-    },
+    }, // 注：摘队后 listTopics 不再视其为在排——靠 updatedAt 宽限期挡住这期间的懒修复误伤
   })
   /** 专题发射台：返回管线 Promise——任务队列靠它知道任务何时真正结束再排水下一个 */
   const launchTopic = (meta: TopicMeta): Promise<unknown> => {
