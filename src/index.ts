@@ -795,11 +795,20 @@ export function apply(ctx: Context, config: ConfigType) {
     peakTimer = undefined
     if (peakNow()) { armPeak(); if (!peakTimer) peakTimer = (ctx as unknown as TimerSeam).timeout(() => onPeakEdge(), 30_000); return } // 提早触发兜底：还在峰内 30s 后重试
     taskQ.pump() // 放行所有高峰挂起的任务
-    if (store.meta.peakDefer) { log.info(`peak ended: backfilling deferred AI work since ${store.meta.peakDefer.since ?? 'n/a'}`); peakBackfill() }
+    if (store.meta.peakDefer) { log.info(`peak ended: backfilling deferred AI work since ${store.meta.peakDefer.since ?? 'n/a'}`); backfillOrClear() }
     armPeak() // 挂下一次边界（明天的进峰）
   }
+  /** 欠账判决：高峰禁用时有遗留标记 → 清标不补跑——评分/翻译即时进行，欠账概念不成立，
+   *  古代窗口（可跨数十天数万条）不该在每次重启/改设置时被清算；高峰仍启用才正常补跑 */
+  const backfillOrClear = () => {
+    if (!store.meta.peakDefer) return
+    if (peakCfg()?.enabled === true) { peakBackfill(); return }
+    delete store.meta.peakDefer
+    void store.save().catch((e) => log.warn(`background save failed: ${(e as Error).message}`))
+    log.info('peak disabled: cleared stale peakDefer marker without backfill (scoring is inline now)')
+  }
   /** prefs.peak 变更后调用：重挂边界定时器；若此刻已在峰外，立刻放行+补跑（用户手动关高峰也要出效果） */
-  const peakChanged = () => { armPeak(); if (!peakNow()) { taskQ.pump(); if (store.meta.peakDefer) peakBackfill() } }
+  const peakChanged = () => { armPeak(); if (!peakNow()) { taskQ.pump(); backfillOrClear() } }
   const runFetch = () => runFetchPool(effectiveSources(config.sources, store))
   // 所有 LLM 调用必须带超时——本地模型半死（连接挂起不响应）会把 runFetchPool 永不 settle，
   // 调度 mkCycle 的 running 锁随之卡死，后续每轮定时抓取全部跳过（生产曾停摆 11 小时）。
@@ -1456,7 +1465,7 @@ export function apply(ctx: Context, config: ConfigType) {
       armBriefs() // 快报类型调度首次挂钟（从未跑过的类型立即到期——首次启动即产一份快报）
       disposers.push(() => { peakTimer?.(); peakTimer = undefined }) // 插件重载必须清钟：孤儿定时器会拿旧闭包再跑一遍 pump/补跑
       disposers.push(() => { briefTimer?.(); briefTimer = undefined })
-      if (store.meta.peakDefer && !peakNow()) peakBackfill() // 重启落在峰外且有欠账：直接补跑
+      if (store.meta.peakDefer && !peakNow()) backfillOrClear() // 重启落在峰外且有欠账：高峰仍启用→补跑；已禁用→清标（评分即时，欠账不成立）
       bootMark('tools+scheduler armed')
       log.info('tools registered, scheduler armed')
     })
