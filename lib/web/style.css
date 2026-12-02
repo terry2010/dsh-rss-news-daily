@@ -165,9 +165,6 @@ label[for=testUrl].f { max-width: 345px; }
 .itemlist .item::before { content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2.5px; border-radius: 0 3px 3px 0; background: hsl(var(--hue, 215) 55% var(--hue-l)); }
 .itemlist .item:hover { background: var(--hover); }
 .item.read { opacity: .55; }
-/* 反馈按钮激活态：hover 条里直接看出该条已赞/已踩/已读——不再往标题塞符号 */
-.item .acts button.act-on-like { color: var(--ok); background: color-mix(in srgb, var(--ok) 18%, transparent); border-radius: var(--r-sm); }
-.item .acts button.act-on-dislike { color: var(--err); background: color-mix(in srgb, var(--err) 16%, transparent); border-radius: var(--r-sm); }
 .item-tl { font-size: .82em; color: var(--acc); margin: 0 0 1px; }
 .item-head { display: flex; gap: 7px; align-items: baseline; }
 .item-head a { color: var(--fg); text-decoration: none; font-size: .96em; font-weight: 600; line-height: 1.45; text-underline-offset: 3px; text-decoration-color: transparent; transition: color var(--m-in) var(--ease), text-decoration-color var(--m-in) var(--ease); }
