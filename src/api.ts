@@ -767,8 +767,17 @@ export function apiLlm(deps: ApiDeps) {
   }
 }
 
+// webDir 惰性缓存+兜底：宿主热重载可能产出 import.meta.url 残缺的僵尸模块实例（market 升级窗口实测崩溃，
+// ERR_INVALID_URL input '.'）——此时静态服务降级 500 而不是让异常穿透崩宿主；冷启动实例不受影响
+let cachedWebDir: string | null | undefined
+function webDirOf(): string | null {
+  if (cachedWebDir !== undefined) return cachedWebDir
+  try { cachedWebDir = join(fileURLToPath(new URL('.', import.meta.url)), 'web') } catch { cachedWebDir = null }
+  return cachedWebDir
+}
 async function serveStatic(res: Res, rel: string): Promise<void> {
-  const webDir = join(fileURLToPath(new URL('.', import.meta.url)), 'web')
+  const webDir = webDirOf()
+  if (!webDir) { res.statusCode = 500; res.end('static unavailable: hot-reload instance, restart required'); return }
   const safe = rel.split('?')[0].replace(/^\/+|\.{2,}/g, '') || 'index.html'
   const file = join(webDir, safe)
   try {
@@ -791,11 +800,13 @@ export function mountStatic(ws: WebServerLike, deps: ApiDeps): () => void {
     if (!firstReqMarked) { firstReqMarked = true; deps.bootMark?.(`first request: ${req.url}`) }
     if (!sameSite(req)) { res.statusCode = 403; res.end('forbidden'); return Promise.resolve() }
     deps.onApiHit?.() // 任何请求都算页面活跃——空闲判定（integrity_check 避让）据此
-    return Promise.resolve(fn(req, res)).catch((e) => sendJson(res, 500, { ok: false, error: String(e) }))
+    // .then 包装：fn 同步抛错发生在 Promise.resolve 求值之前会穿透——统一转 rejection 进 catch
+    return Promise.resolve().then(() => fn(req, res)).catch((e) => sendJson(res, 500, { ok: false, error: String(e) }))
   }
 
   // 静态页（exact 匹配目录入口 + prefix 资源）
-  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/`, handler: guard((_q, r) => { deps.bootMark?.('index.html served'); serveStatic(r, 'index.html') }) }))
+  // 注意：花括号体必须 return serveStatic 的 promise——丢弃会让 rejection 变 unhandledRejection 崩宿主（market 升级实测）
+  disposers.push(ws.register({ kind: 'exact', path: `${BASE}/`, handler: guard((_q, r) => { deps.bootMark?.('index.html served'); return serveStatic(r, 'index.html') }) }))
   disposers.push(ws.register({ kind: 'exact', path: BASE, handler: guard((_q, r) => serveStatic(r, 'index.html')) }))
   // 宿主 prefix 语义 = 精确命中 p 或 p/<x>；注册必须不带尾斜杠（否则要求双斜杠才中）
   disposers.push(ws.register({ kind: 'prefix', path: `${BASE}/web`, handler: guard((q, r) => serveStatic(r, (q.url || '').replace(`${BASE}/web/`, ''))) }))
