@@ -69,7 +69,7 @@ body { margin: 0; font: 14px/22px var(--f-ui); background: var(--bg); color: var
 button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:not(:focus-visible) { outline: none; }
 
 /* ---- 头部：品牌 + module 灰轨选项卡 + elevated 指示丸 ---- */
-header { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: var(--s4); height: var(--header-h); padding: 0 var(--s4); background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(12px); border-bottom: .5px solid var(--line); }
+.apphead { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; gap: var(--s4); height: var(--header-h); padding: 0 var(--s4); background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(12px); border-bottom: .5px solid var(--line); }
 .skip-link { position: absolute; left: var(--s4); top: -48px; z-index: 30; background: var(--toastbg); color: var(--toastfg); padding: 8px 14px; border-radius: var(--r-sm); font-size: 13px; font-weight: 500; text-decoration: none; transition: top var(--m-in) var(--ease); }
 .skip-link:focus { top: 10px; }
 .brand { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; flex-shrink: 0; }
@@ -88,7 +88,7 @@ header { position: sticky; top: 0; z-index: 20; display: flex; align-items: cent
 .tab:hover { color: var(--fg); }
 .tab.active { color: var(--fg); font-weight: 500; }
 
-main { max-width: var(--mainw, 880px); margin: 0 auto; padding: var(--s2) var(--s3) var(--s6); } /* --mainw 由 app.js 按页+「适应宽屏」偏好写 */
+.appmain { max-width: var(--mainw, 880px); margin: 0 auto; padding: var(--s2) var(--s3) var(--s6); } /* --mainw 由 app.js 按页+「适应宽屏」偏好写 */
 .statusbar { font-size: 11.5px; color: var(--dim); margin: 0 0 6px; }
 #updatebar { display: flex; align-items: center; gap: 8px; font-size: 12px; background: var(--accent-soft, rgba(80,140,255,.12)); border: 1px solid var(--line); border-radius: 6px; padding: 4px 8px; margin: 0 0 6px; }
 #updatebar span { flex: 1; }
@@ -542,7 +542,7 @@ h3 { font-size: 14px; margin: 18px 0 8px; color: var(--lead); }
 
 /* ---- 窄屏：布局收紧（桌面侧栏同样适用） ---- */
 @media (max-width: 640px) {
-  main { padding: var(--s2) var(--s2) var(--s6); }
+  .appmain { padding: var(--s2) var(--s2) var(--s6); }
   .settings-card { padding: var(--s3); }
   .settings-page .sched-group { display: block; }
   .settings-page .sched-label { display: block; line-height: 1.5; margin-bottom: 4px; }
@@ -574,8 +574,8 @@ h3 { font-size: 14px; margin: 18px 0 8px; color: var(--lead); }
 .viewpane iframe { width: 100%; height: 100%; border: 0; display: block; }
 /* 视图 tab 占满主区：去掉 main 的栏宽上限与内边距（statusbar 对视图已 hidden），
    否则 iframe 被 880px 居中栏+32px 底 padding 围出大留白 */
-main:has(> .viewpane:not([hidden])) { max-width: none; padding: 0; }
-main:has(> .viewpane:not([hidden])) .viewpane { height: calc(100vh - var(--header-h)); }
+.appmain:has(> .viewpane:not([hidden])) { max-width: none; padding: 0; }
+.appmain:has(> .viewpane:not([hidden])) .viewpane { height: calc(100vh - var(--header-h)); }
 
 /* ---- 快报源选择器：流源徽标（只能显式点名进快报，通配不含） ---- */
 .src-badge { font-size: 10px; padding: 0 4px; border-radius: 4px; background: color-mix(in srgb, #ff9500 22%, transparent); color: #d45500; vertical-align: 1px; }
