@@ -375,6 +375,7 @@ $('#itemList').addEventListener('click', async (e) => {
   }
   const btn = e.target.closest('button[data-act]')
   if (!btn) return
+  btn.blur() // 焦点滞留会让 .item:focus-within 恒成立：鼠标离开 bar 不消失——所有 data-act 分支统一在入口释放（copy/翻译/hide 各有提前 return）
   if (btn.dataset.act === 'copy') {
     try { await navigator.clipboard.writeText(btn.dataset.link || ''); toast('链接已复制') }
     catch { toast('复制失败') }
@@ -400,7 +401,6 @@ $('#itemList').addEventListener('click', async (e) => {
     // 即时反馈：先本地改状态重渲该行，再落服务端——失败回滚并提示
     const it0 = state.items.find((x) => x.id === btn.dataset.id)
     const act0 = btn.dataset.act
-    btn.blur() // 焦点滞留会让 .item:focus-within 一直成立：点击后鼠标离开 bar 不消失（就地补丁不销毁节点，必须显式释放）
     if (it0) {
       const snap = { ...it0.state }
       if (act0 === 'like') it0.state.liked = 1
