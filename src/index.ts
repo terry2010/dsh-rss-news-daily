@@ -211,7 +211,7 @@ export function apply(ctx: Context, config: ConfigType) {
       existing.add(key)
       n += 1
     }
-    if (n || dirty) { void store.save(); log.info(`rndSources: ${provider} registered ${n} source(s)${dirty ? ' (+updated)' : ''}`) }
+    if (n || dirty) { void store.save().catch((e) => log.warn(`background save failed: ${(e as Error).message}`)); log.info(`rndSources: ${provider} registered ${n} source(s)${dirty ? ' (+updated)' : ''}`) }
     }, async (provider: string) => {
     // 伴随插件卸载主库数据（转独立存储）：删 provider 名下源行+连带条目+methodState 游标
     const doomed = store.sources.filter((s) => s.provider === provider)
@@ -221,7 +221,7 @@ export function apply(ctx: Context, config: ConfigType) {
       const ms = (store.meta as { methodState?: Record<string, Record<string, string>> }).methodState
       if (ms) delete ms[s.id]
     }
-    if (n) { void store.save(); log.info(`rndSources: ${provider} removed ${n} source(s) + items`) }
+    if (n) { void store.save().catch((e) => log.warn(`background save failed: ${(e as Error).message}`)); log.info(`rndSources: ${provider} removed ${n} source(s) + items`) }
     return n
     })
   } catch (e) {
@@ -541,7 +541,7 @@ export function apply(ctx: Context, config: ConfigType) {
       }
       fetchProg.done += 1
       translated += 1
-      if (fetchProg.done % 10 === 0) void store.save()
+      if (fetchProg.done % 10 === 0) void store.save().catch((e) => log.warn(`background save failed: ${(e as Error).message}`))
     }
     if (queue.length) {
       await store.save()
@@ -570,7 +570,7 @@ export function apply(ctx: Context, config: ConfigType) {
     if (!d.since || cycleStart < d.since) d.since = cycleStart
     if (extra?.digest) d.digest = true
     if (extra?.briefSkipped) d.briefSkipped = (d.briefSkipped ?? 0) + 1
-    void store.save()
+    void store.save().catch((e) => log.warn(`background save failed: ${(e as Error).message}`))
   }
   /**
    * 快报运行任务：一次运行 = 抓取该批类型的源并集 →（峰外）判定/翻译 → 评分 → 按各类型窗口写节。
@@ -760,7 +760,7 @@ export function apply(ctx: Context, config: ConfigType) {
     const defer = store.meta.peakDefer
     if (!defer) return
     delete store.meta.peakDefer // 先清标再跑：补跑失败不连环重试（正常周期还会捞新条目）
-    void store.save()
+    void store.save().catch((e) => log.warn(`background save failed: ${(e as Error).message}`))
     const since = defer.since ?? new Date(Date.now() - 24 * 3600e3).toISOString()
     taskQ.enqueue({
       id: 'peak-backfill', kind: 'fetch', label: '低峰补跑·过滤/翻译/评分', queuedAt: Date.now(),
@@ -1446,7 +1446,7 @@ export function apply(ctx: Context, config: ConfigType) {
           dshHome: process.env.DSH_HOME || join(homedir(), '.dsh'),
         }),
         meta: () => store.meta,
-        save: () => { void store.save() },
+        save: () => { void store.save().catch((e) => log.warn(`background save failed: ${(e as Error).message}`)) },
         onUpdate: config.updateCheck.notify
           ? (info) => desktopNotify('dsh-rss-news-daily 有新版本', `v${info.latest} 可用（当前 v${pkgVersion ?? '?'}）`, { url: info.url ?? '' })
           : undefined,
