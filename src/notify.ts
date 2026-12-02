@@ -33,6 +33,8 @@ export interface ClickTarget {
   url?: string
   /** 点击时写的接力标记文件（仅 macOS helper 生效；client.js watchFile 接它切视图） */
   flagFile?: string
+  /** 接力标记种类：'hourly'=快报视图（默认）；'view:<id>'=伴随插件视图 tab */
+  flagKind?: string
 }
 
 const NOTIFIER_BIN = join(fileURLToPath(new URL('.', import.meta.url)), '..', 'native', 'RndNotify.app', 'Contents', 'MacOS', 'RndNotify')
@@ -47,7 +49,7 @@ export function desktopNotify(title: string, body: string, click: ClickTarget = 
   if (platform === 'darwin') {
     const bin = deps.helperBin ?? NOTIFIER_BIN
     if (bin && existsSync(bin)) {
-      fire(bin, [title, body, click.url ?? '', click.flagFile ?? ''])
+      fire(bin, [title, body, click.url ?? '', click.flagFile ?? '', click.flagKind ?? ''])
       return
     }
     const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')

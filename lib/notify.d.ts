@@ -27,6 +27,8 @@ export interface ClickTarget {
     url?: string;
     /** 点击时写的接力标记文件（仅 macOS helper 生效；client.js watchFile 接它切视图） */
     flagFile?: string;
+    /** 接力标记种类：'hourly'=快报视图（默认）；'view:<id>'=伴随插件视图 tab */
+    flagKind?: string;
 }
 export declare function desktopNotify(title: string, body: string, click?: ClickTarget, deps?: NotifyDeps): void;
 //# sourceMappingURL=notify.d.ts.map

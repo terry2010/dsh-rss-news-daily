@@ -6,14 +6,27 @@ const applyTheme = (t) => { if (t === 'dark' || t === 'light') document.document
 applyTheme(new URLSearchParams(location.search).get('theme'))
 window.addEventListener('message', (e) => { if (e.data && e.data.type === 'rnd-theme') applyTheme(e.data.theme) })
 // 宿主跳转指令（通知点击→client.js postMessage）：切到每日精选页并按指定 kind 展示
+// 伴随视图 tab 激活：视图 tab 由 /api/views 异步挂载，重试几拍等它出现
+const activateViewTab = (viewId) => {
+  let tries = 0
+  const t = setInterval(() => {
+    const btn = document.querySelector(`.tab[data-tab="view-${CSS.escape(viewId)}"]`)
+    if (btn) { btn.click(); clearInterval(t) }
+    else if (++tries > 10) clearInterval(t) // ~3s 内没挂出来放弃（插件未装/未注册视图）
+  }, 300)
+}
 window.addEventListener('message', (e) => {
   const d = e && e.data
   if (!d || d.type !== 'rnd-view') return
+  if (typeof d.kind === 'string' && d.kind.startsWith('view:')) { activateViewTab(d.kind.slice(5)); return }
   state.digestKind = d.kind === 'hourly' ? 'hourly' : 'digest'
   state.kindPinned = true // 宿主显式指定 kind——loadDigest 不做同类回退
   document.querySelector('.tab[data-tab="digest"]')?.click()
 })
 
+// ?kind=view:<id> 首屏直达伴随视图（通知点击且 iframe 刚挂载的场景）
+{ const k0 = new URLSearchParams(location.search).get('kind') || ''
+  if (k0.startsWith('view:')) setTimeout(() => activateViewTab(k0.slice(5)), 600) }
 const state = { page: 1, items: [], sources: [], prefs: null, peak: null, tab: 'items', digestDay: '', digestKind: ({ hourly: 'hourly', topics: 'topics' })[new URLSearchParams(location.search).get('kind')] || 'digest', kindPinned: !!new URLSearchParams(location.search).get('kind'), generating: false, topicView: 'list', topicId: '', topicBusy: false, sort: 'published', total: 0, pageSize: 50, daySetOn: '', dayPicked: '', archiveYears: [], forceArchive: sessionStorage.getItem('rnd-force-archive') === '1', briefSel: 'all', briefTypes: [] }
 const $ = (sel) => document.querySelector(sel)
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
@@ -241,6 +254,13 @@ async function toggleArchive(on) {
 function renderItems() {
   const el = $('#itemList')
   if (!state.items.length) { el.innerHTML = '<p class="empty">没有条目</p>'; return }
+  // 指纹短路：id+交互态+译文/评分版本串未变则不重建——自动轮询期 hover/展开/焦点全部保留
+  const fp = state.items.map((i) => {
+    const st = i.state || {}
+    return `${i.id}|${st.read ? 1 : 0}${st.liked ?? 0}${st.hidden ? 1 : 0}${st.translation ? (st.translation.length + 't') : ''}${i.score ?? ''}${i.scoredAt ?? ''}${state.tlHidden?.has(i.id) ? 'h' : ''}${state.translating === i.id ? 'x' : ''}`
+  }).join(';')
+  if (fp === state._renderFp && el.childElementCount) return
+  state._renderFp = fp
   el.innerHTML = state.items.map(itemHtml).join('')
   const totalKnown = state.total >= 0 // -1=预热期 COUNT 未算：页码只出当前页，下一页按满页放行
   const totalPages = Math.max(1, Math.ceil(Math.max(0, state.total) / state.pageSize))
@@ -346,6 +366,29 @@ $('#itemList').addEventListener('click', async (e) => {
   if (btn.dataset.act === 'hidetl') { (state.tlHidden ||= new Set()).add(btn.dataset.id); renderItems(); return }
   if (btn.dataset.act === 'showtl') { state.tlHidden?.delete(btn.dataset.id); renderItems(); return }
   try {
+    // 即时反馈：先本地改状态重渲该行，再落服务端——失败回滚并提示
+    const it0 = state.items.find((x) => x.id === btn.dataset.id)
+    const act0 = btn.dataset.act
+    if (it0) {
+      const snap = { ...it0.state }
+      if (act0 === 'like') it0.state.liked = 1
+      else if (act0 === 'unlike') it0.state.liked = 0
+      else if (act0 === 'dislike') it0.state.liked = -1
+      else if (act0 === 'read') it0.state.read = true
+      else if (act0 === 'unread') it0.state.read = false
+      const row0 = btn.closest('.item')
+      if (row0 && act0 !== 'hide') row0.outerHTML = itemHtml(it0)
+      else renderItems()
+      try {
+        await post('/feedback', { id: btn.dataset.id, action: act0 })
+        loadItems()
+      } catch (err) {
+        it0.state = snap // 回滚
+        renderItems()
+        toast(`操作失败: ${err.message}`)
+      }
+      return
+    }
     await post('/feedback', { id: btn.dataset.id, action: btn.dataset.act })
     loadItems()
   } catch (err) { toast(`操作失败: ${err.message}`) }
@@ -396,9 +439,11 @@ const startFetchPoll = () => {
       if (p.running) {
         const st = p.cancelled ? '停止中' : stageZh(p.stage) || '抓取中'; b.textContent = `⏹ ${st}(${p.done}/${p.total}) 点我取消`; b.disabled = false; markFetchingSrc(p.current)
         if (++tickN % 3 === 0 && !$('#tab-items')?.hidden) { // ~2.4s 静默刷新列表：仅在阅读器页执行（隐藏tab锚点会滚到顶）
-          savePos(); await loadItems()
-          const p2 = JSON.parse(localStorage.getItem(POS_KEY) || 'null')
-          if (p2) scrollToAnchor(p2)
+          if (!document.querySelector('#itemList:hover')) { // 鼠标悬停中不重建——hover 工具条/展开态会被重置，肉眼可见闪烁
+            savePos(); await loadItems()
+            const p2 = JSON.parse(localStorage.getItem(POS_KEY) || 'null')
+            if (p2) scrollToAnchor(p2)
+          }
         }
       }
       else { fetchBtnIdle(); toast(p.cancelled ? '抓取已取消' : '抓取完成'); state.page = 1; state.sort = 'fetched'; $('#sortSel').value = 'fetched'; localStorage.removeItem(POS_KEY); loadItems(); loadStatus(); loadSources() }
@@ -1756,19 +1801,29 @@ $('#srcList').addEventListener('click', async (e) => {
     if (btn.dataset.srcAct === 'toggle') {
       await post('/sources', { action: 'patch', id, enabled: btn.dataset.en === '1' })
     } else if (btn.dataset.srcAct === 'retry') {
-      toast('已开始抓取该源（含翻译/评分，稍后自动刷新）…')
+      // 按钮即时的忙碌反馈：先 ⏳ 再发请求——用户点下去立刻知道受理了
+      const origText = btn.textContent
+      btn.disabled = true; btn.textContent = '⏳ 抓取中'
+      const restoreBtn = () => { btn.disabled = false; btn.textContent = origText }
       await post('/sources', { action: 'retry', id })
+      toast('已开始抓取该源（含翻译/评分，完成后自动刷新）…')
+      let sawRunning = false
       const poll = setInterval(async () => {
         try {
           const p = await api('/fetch-progress')
-          if (!p.running) {
-            clearInterval(poll); loadSources(); loadStatus()
-            const s2 = (await api('/sources')).sources.find((x) => x.url === id)
-            toast(s2?.health?.lastError ? `仍失败: ${s2.health.lastError.slice(0, 60)}` : `已恢复: ✓ ${s2?.health?.ok ?? 0} 次成功`)
-          }
+          if (p.running) sawRunning = true
+          // 先等到"真的开始跑"再等结束——retry 入队有一拍延迟，抢跑会误报完成
+          if (sawRunning && !p.running) finish()
         } catch { /* 进度不可达不阻塞 */ }
-      }, 1500)
-      setTimeout(() => clearInterval(poll), 180_000) // 3min 兜底
+      }, 1200)
+      const finish = () => {
+        clearInterval(poll); restoreBtn(); loadSources(); loadStatus(); loadItems()
+        api('/sources').then((r2) => {
+          const s2 = (r2.sources || []).find((x) => x.url === id)
+          toast(s2?.health?.lastError ? `仍失败: ${s2.health.lastError.slice(0, 60)}` : `该源抓取完成`)
+        }).catch(() => {})
+      }
+      setTimeout(() => { clearInterval(poll); restoreBtn() }, 180_000) // 3min 兜底
     } else if (btn.dataset.srcAct === 'restore') {
       await post('/sources', { action: 'restore', id })
       toast('已恢复内置源')

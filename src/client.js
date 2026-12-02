@@ -109,7 +109,7 @@
               } catch { /* fs 不可用→退化同步 XHR */ }
               try {
                 const xhr = new XMLHttpRequest()
-                xhr.open('GET', `${readerUrl}api/prefs`, false)
+                xhr.open('GET', '/api/rss-news-daily/prefs', false)
                 xhr.send(null)
                 return (JSON.parse(xhr.responseText || '{}')?.prefs?.showNavEntry) !== false
               } catch { return true } // 读不到→默认显示
@@ -198,7 +198,7 @@
                   onChange: (e) => {
                     const v = e.target.checked
                     try { toggleNav && toggleNav(v) } catch (err) { log.warn(`nav toggle failed: ${String(err)}`) }
-                    try { const apiOrigin = readerUrl.slice(0, readerUrl.length - READER_URL.length); fetch(`${apiOrigin}/api/rss-news-daily/prefs`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ showNavEntry: v }) }).catch(() => {}) } catch { /* 落盘失败不影响本次显隐 */ }
+                    try { fetch('/api/rss-news-daily/prefs', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ showNavEntry: v }) }).catch(() => {}) } catch { /* 落盘失败不影响本次显隐 */ }
                   },
                 }),
                 '左侧导航显示入口（重启 dsh 后生效）',
@@ -225,6 +225,7 @@
               if (!j || !j.at || j.at === seenAt) return
               seenAt = j.at
               if (j.kind === 'hourly') openReaderView('hourly')
+          else if (j.kind === 'view' && typeof j.view === 'string' && j.view) openReaderView(`view:${j.view}`)
             } catch { /* 半写状态等下一轮 */ }
           })
           if (ctx.effect) ctx.effect(() => () => { try { fs.unwatchFile(pvFile) } catch { /* 卸载时尽力而为 */ } }, 'rss-news: pending-view watch')
