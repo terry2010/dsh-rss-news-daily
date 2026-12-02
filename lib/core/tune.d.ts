@@ -31,4 +31,13 @@ export declare function learnFromFeedback(prefs: Prefs, item: {
     patch: Prefs;
     learned: string[];
 };
+/** 最小 LLM 依赖形状：调用方把宿主 client 包成这个签名传入（测试可假造）。 */
+export type TuneLlmFn = (system: string, user: string) => Promise<string>;
+/** 从模型输出提取 JSON 数组（容忍前后废话/代码围栏）。 */
+export declare function extractActionsJson(text: string): unknown[] | undefined;
+/**
+ * LLM 调教解析：模型输出动作 JSON → 白名单校验 → 与正则同款 patch 语义。
+ * 校验失败/输出无合法动作 → ok:false（调用方回落正则）。
+ */
+export declare function parseTuneWithLlm(text: string, prefs: Prefs, llm: TuneLlmFn): Promise<TuneResult>;
 //# sourceMappingURL=tune.d.ts.map
