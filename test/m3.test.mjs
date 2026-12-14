@@ -108,7 +108,8 @@ test('scorer: 屏蔽词淘汰/主题偏好加分/跨日降权/理由可解释', 
 
 test('scorer: perTopicLimit>0 配额截断 + 溢出补齐不空缺', async () => {
   const { scoreAndSelect } = await import('../lib/core/scorer.js')
-  const mk = (id, topic) => ({ id, sourceId: 's', title: `t-${id}`, summary: '', content: '', publishedAt: '', fetchedAt: new Date().toISOString(), hash: id, digestedDay: '', topic, score: 0, reasons: [], state: { read: false, hidden: false, liked: 0 }, link: 'l' })
+  // fetchedAt 固定同值：逐毫秒新建会让 freshness 评分在 0.001 舍入边界随机翻转，测试变 flaky
+  const mk = (id, topic) => ({ id, sourceId: 's', title: `t-${id}`, summary: '', content: '', publishedAt: '', fetchedAt: '2026-01-02T00:00:00.000Z', hash: id, digestedDay: '', topic, score: 0, reasons: [], state: { read: false, hidden: false, liked: 0 }, link: 'l' })
   const items = [mk('a1', 'AI'), mk('a2', 'AI'), mk('a3', 'AI'), mk('a4', 'AI'), mk('t1', '科技'), mk('t2', '科技')]
   const picked = scoreAndSelect(items, new Map([['s', { tier: 1, weight: 1 }]]), 5, {
     perTopicLimit: 2, digestDay: 'x', now: new Date(),
