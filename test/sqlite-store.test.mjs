@@ -206,6 +206,50 @@ test('sql: 低质清退不饿死未评分新条目（NULL llmScore 视为中档�
   assert.equal(st.items.find((i) => i.id === 'old1'), undefined, 'oldest ungraded item should be evicted first')
 })
 
+test('sql: 配额清退保护宽限期内未评分新条目（COALESCE 地板死锁回归）', async () => {
+  // 生产死锁复现：store 顶到 cap 且全是 llmScore≥5.5 的幸存者时，
+  // 新条目 llmScore=NULL 按 COALESCE(·,5) 永远垫底先清——score-on-fetch
+  // 在 save→prune 之后才跑，评分永远轮不到，整库冻结（12-06 起 store.db 停更）
+  const { st } = await mk({ maxItems: 3, retentionDays: () => 0, pruneLowQuality: () => true })
+  st.addItems([
+    mkItem('s1', { llmScore: 5.5, fetchedAt: '2026-12-01T00:00:00Z' }),
+    mkItem('s2', { llmScore: 7, fetchedAt: '2026-12-01T01:00:00Z' }),
+    mkItem('s3', { llmScore: 9, fetchedAt: '2026-12-01T02:00:00Z' }),
+  ])
+  await st.save()
+  st.addItems([mkItem('fresh', { fetchedAt: new Date().toISOString() })]) // 未评分+宽限内 → 保护
+  await st.save()
+  assert.equal(st.count(), 3)
+  assert.notEqual(st.items.find((i) => i.id === 'fresh'), undefined, 'unscored fresh item must survive cap prune')
+  assert.equal(st.items.find((i) => i.id === 's1'), undefined, 'lowest scored item should be evicted instead')
+})
+
+test('sql: 超宽限期的未评分条目仍可被清退（保护不变成永久豁免）', async () => {
+  const { st } = await mk({ maxItems: 2, retentionDays: () => 0, pruneLowQuality: () => true })
+  const staleFetched = new Date(Date.now() - 48 * 3600e3).toISOString() // 48h 前 > 24h 宽限
+  st.addItems([
+    mkItem('s1', { llmScore: 8 }),
+    mkItem('stale-null', { fetchedAt: staleFetched }), // NULL+超宽限 → 不受保护
+  ])
+  await st.save()
+  st.addItems([mkItem('s2', { llmScore: 9 })])
+  await st.save() // count 3 > cap 2 → 质量键 stale-null=5 最低先清
+  assert.equal(st.items.find((i) => i.id === 'stale-null'), undefined)
+  assert.equal(st.count(), 2)
+})
+
+test('sql: queryItems excludeDigestedSince 排除消化窗口内条目', async () => {
+  const { st } = await mk()
+  st.addItems([
+    mkItem('never', { digestedDay: '' }),
+    mkItem('old-digest', { digestedDay: '2026-12-10' }),
+    mkItem('boundary', { digestedDay: '2026-12-12' }), // == since 边界：digestedDay < since 才保留 → 排除
+    mkItem('recent-digest', { digestedDay: '2026-12-13' }),
+  ])
+  const r = st.queryItems({ excludeDigestedSince: '2026-12-12' })
+  assert.deepEqual(r.items.map((i) => i.id).sort(), ['never', 'old-digest'])
+})
+
 test('sql: queryItems 专题参数——sources 精确 IN / 日期 COALESCE 回退 / minScore 公式', async () => {
   const { st } = await mk()
   st.addItems([

@@ -18,7 +18,7 @@ import type { SummarizableItem } from './summarizer.js'
 import { renderDigest, digestFileName } from './digest.js'
 import { scoreAndSelect } from './core/scorer.js'
 import type { Prefs } from './core/scorer.js'
-import { zonedDayKey } from './core/time.js'
+import { zonedDayKey, zonedDayBounds } from './core/time.js'
 import { effectiveSources } from './service.js'
 import { truncateCodePoints } from './core/parser.js'
 
@@ -58,8 +58,12 @@ export interface DigestPipelineOptions {
   prefs?: Prefs
   log?: LogSink
   now?: Date
-  /** 候选池 = 最近 N 小时内的条目；0=不限 */
+  /** 候选池 = 该日报日终点前最近 N 小时抓取的条目；0=不限。缺省 72h——
+      全库无界会让高 llmScore 旧条目按分数永久霸榜（旧闻混入日报的根因） */
   candidateHours?: number
+  /** 重推窗口（天）：digestedDay 距今 N 天内（含今天）的条目不再入候选池；缺省 3。
+      digestedDay 只标"入选日"，不排除会让昨日入选条目次日原样回炉 */
+  redigestDays?: number
   /** 跨日降权的窗口天数（dedupe.windowDays；0=不罚） */
   penaltyWindowDays?: number
   /** force 重跑：纳入当日已推条目重算（news_regen /api/digest-run force 语义） */
@@ -85,6 +89,11 @@ export function zhTitleOf(item: FeedItem): string {
   const nl = tl.indexOf('\n')
   return item.aiTitle || (tl ? (nl > 0 ? tl.slice(0, nl) : tl).trim() : '') || item.title
 }
+
+/** 日报候选默认时间界（小时）：未配置 candidateHours 时按"近 3 天抓取"收口 */
+const DEFAULT_CANDIDATE_HOURS = 72
+/** 重推窗口默认（天）：digestedDay 在近 N 天内的条目不再入候选 */
+const DEFAULT_REDIGEST_DAYS = 3
 
 function toSummarizable(item: FeedItem, sourceTitle: string): SummarizableItem {
   return {
@@ -623,13 +632,22 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
   const sources = effectiveSources(opts.configSources, opts.store)
   const sourcesById = new Map(sources.map((s) => [s.id, s]))
 
-  // 候选池：今日未推过 + 未隐藏；candidateHours>0 时限近 N 小时
-  const cutoff = (opts.candidateHours ?? 0) > 0 ? now.getTime() - opts.candidateHours! * 3600e3 : 0
+  // 候选池：消化窗口外未推过 + 未隐藏；candidateHours>0（缺省 72h）时限"该日报日终点前 N 小时"抓取的条目——
+  // 全库无界会让高 llmScore 旧条目按分数永久霸榜（旧闻混入日报的根因）。界按日报日而非 now：
+  // 补跑/重生成历史日的日报时，候选仍落在该日的时间窗内
+  const dayEndMs = Date.parse(zonedDayBounds(day, opts.timezone || undefined).before)
+  const refMs = Math.min(now.getTime(), dayEndMs)
+  const candHours = opts.candidateHours ?? DEFAULT_CANDIDATE_HOURS
+  const cutoff = candHours > 0 ? refMs - candHours * 3600e3 : 0
+  // 重推窗口（缺省 3 天）：digestedDay 距今 N 天内（含今天）的条目不再入池——
+  // digestedDay 只标"入选日"，不排除会让昨日入选条目次日原样回炉。sinceDay=day-(N-1)
+  const redigestDays = Math.max(1, opts.redigestDays ?? DEFAULT_REDIGEST_DAYS)
+  const sinceDay = new Date(Date.parse(`${day}T00:00:00Z`) - (redigestDays - 1) * 86400e3).toISOString().slice(0, 10)
   const subs = opts.subscribedTopics
   // SQLite 路径候选走 SQL——store.items 只是内存工作集窗口（≤windowSize 条）：
   // 高摄入下当天条目远超窗口，窗口过滤会让日报漏掉大半天（静默残缺）。
   // 条件与旧内存过滤同口径：未消化(hidden 由 queryItems 内建排除)+时间界+订阅分类。
-  type CandOpts = { fetchedAfter?: string; excludeDigestedDay?: string; topics?: string[]; limit?: number; lite?: boolean; sort?: 'fetched'; skipTotal?: boolean }
+  type CandOpts = { fetchedAfter?: string; fetchedBefore?: string; excludeDigestedSince?: string; topics?: string[]; limit?: number; lite?: boolean; sort?: 'fetched'; skipTotal?: boolean }
   const st = opts.store as {
     queryItems?: (o: CandOpts) => { items: FeedItem[] }
     queryItemsChunked?: (o: CandOpts) => Promise<FeedItem[]>
@@ -641,7 +659,8 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
   // chunked 优先：万级候选单条 SELECT 仍是数百 ms 同步段（启动补跑正撞首屏），分块+让渡保响应。
   const candArgs: CandOpts = {
     fetchedAfter: cutoff ? new Date(cutoff).toISOString() : undefined,
-    excludeDigestedDay: opts.force ? undefined : day,
+    fetchedBefore: candHours > 0 ? new Date(dayEndMs).toISOString() : undefined,
+    excludeDigestedSince: opts.force ? undefined : sinceDay,
     topics: subs?.length ? [...subs] : undefined,
     limit: opts.candidateMax ?? 50_000,
     lite: true,
@@ -652,8 +671,9 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
     ? await st.queryItemsChunked(candArgs)
     : st.queryItems ? st.queryItems(candArgs).items
     : opts.store.items.filter((i) =>
-      (opts.force || i.digestedDay !== day) && !i.state.hidden
+      (opts.force || !i.digestedDay || i.digestedDay < sinceDay) && !i.state.hidden
       && (!cutoff || new Date(i.fetchedAt).getTime() >= cutoff)
+      && (candHours <= 0 || new Date(i.fetchedAt).getTime() <= dayEndMs)
       && (!subs?.length || subs.includes(i.topic || '综合')), // P5 订阅分类：未订阅不进池
     )
   // stream 源（快讯类纯流）不进日报候选——在去重/评分之前就剔，避免 stream 条目

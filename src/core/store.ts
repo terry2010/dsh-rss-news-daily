@@ -15,7 +15,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import type { FeedItem, FeedSource, LogSink } from './types.js'
-import { noopLog } from './types.js'
+import { noopLog, UNSCORED_PRUNE_GRACE_MS } from './types.js'
 
 export const STORE_SCHEMA = 1
 
@@ -330,15 +330,22 @@ export class Store {
       if (this.data.items.length < before) this.log.info(`pruned ${before - this.data.items.length} expired items (>${days}d)`)
     }
     if (this.data.items.length <= this.maxItems) return
+    // 未评分宽限（与 SqliteStore 同口径）：llmScore==null 且在宽限期内的新条目不参与配额清退——
+    // score-on-fetch 晚于 save→prune 执行，不保护会让新条目先被清、评分永远轮不到
+    const graceCutoff = Date.now() - UNSCORED_PRUNE_GRACE_MS
+    const protectedItems = this.data.items.filter((i) => i.llmScore == null && new Date(i.fetchedAt).getTime() > graceCutoff)
+    const pset = new Set(protectedItems)
+    const pool = this.data.items.filter((i) => !pset.has(i))
     // 低质优先：按质量键升序砍；否则按 fetchedAt 最老优先
     const lowQ = this.pruneLowQuality()
     const qualityKey = (i: FeedItem) => i.llmScore ?? Math.min(10, Math.max(0, (i.score ?? 0) * 8))
-    const sorted = [...this.data.items].sort((a, b) => lowQ
+    const sorted = [...pool].sort((a, b) => lowQ
       ? (qualityKey(a) - qualityKey(b)) || a.fetchedAt.localeCompare(b.fetchedAt)
       : a.fetchedAt.localeCompare(b.fetchedAt))
-    const kept = sorted.slice(sorted.length - this.maxItems)
+    const keepPool = Math.max(0, this.maxItems - protectedItems.length)
+    const kept = [...protectedItems, ...sorted.slice(sorted.length - keepPool)]
     this.data.items = kept
-    this.log.info(`pruned ${sorted.length - this.maxItems} items (cap ${this.maxItems}${lowQ ? ', low-quality first' : ''})`)
+    this.log.info(`pruned ${sorted.length - keepPool} items (cap ${this.maxItems}${lowQ ? ', low-quality first' : ''}${protectedItems.length ? `, ${protectedItems.length} unscored-grace kept` : ''})`)
   }
 
   /** Rename a corrupt file aside so the original is moved, not copied. */

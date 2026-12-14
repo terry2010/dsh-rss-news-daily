@@ -32,6 +32,9 @@ export interface QueryItemsOpts {
     minScore?: number;
     /** 日报候选：排除已在某日消化过的条目（digestedDay 存 '' 非 NULL——IS NULL 一并兼容） */
     excludeDigestedDay?: string;
+    /** 日报候选：排除 digestedDay >= since（YYYY-MM-DD）的条目——近 N 天已消化不再入池；
+        '' 与早于 since 的日期照常入池（digestedDay='' 字典序小于任何日期 且 NULL 走 IS NULL） */
+    excludeDigestedSince?: string;
     /** 日报候选：分类白名单；空 topic 按 '综合' 归位（与内存过滤 i.topic||'综合' 同口径） */
     topics?: string[];
     /** 非分页直取上限（候选池场景）：设了就不分页不计数，total=-1+totalPending */

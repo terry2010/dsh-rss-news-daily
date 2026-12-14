@@ -1370,6 +1370,7 @@ export function apply(ctx: Context, config: ConfigType) {
     rescoreMissing: !scoringInFlight && (prefs.get().digestOpts?.rescoreMissing ?? config.digest.rescoreMissing),
     minLlmScore: prefs.get().digestOpts?.minLlmScore ?? config.digest.minLlmScore,
     candidateHours: prefs.get().digestOpts?.candidateHours ?? undefined,
+    redigestDays: prefs.get().digestOpts?.redigestDays ?? undefined,
     dedupeStories: config.digest.dedupeStories,
     categoryPrompts: config.digest.categoryPrompts,
     digestMaxLength: prefs.get().digestOpts?.digestMaxLength ?? config.digest.maxLength,

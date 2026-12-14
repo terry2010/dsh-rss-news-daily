@@ -232,6 +232,43 @@ test('v2: stream 快讯源不进日报候选/评分/总结', async () => {
   assert.ok(seenPrompts.every((p) => !p.includes('快讯流标题')), 'stream 条目不应进入 LLM 评分/总结 prompt')
 })
 
+test('v2: 候选池默认限近 72h 抓取 + 重推窗口排除近 3 天已消化', async () => {
+  // 生产事故回归：无界候选池让 11 月高分旧条目永久霸榜；digestedDay 只标"入选日"，
+  // 不排除会让昨日入选条目次日原样回炉（日报链接级重复 ~35%）
+  const { runDailyDigest } = await import('../lib/digest-pipeline.js')
+  const { zonedDayKey } = await import('../lib/core/time.js')
+  const dayKey = (d) => new Date(Date.parse(`${zonedDayKey(new Date(), '')}T00:00:00Z`) + d * 86400e3).toISOString().slice(0, 10)
+  const dayMs = 86400e3
+  const store = await mkStore([
+    mkItem(1, { title: 'fresh eligible news' }),                                                        // 当日抓取未消化 → 入选
+    mkItem(2, { title: 'ancient high score news', fetchedAt: new Date(Date.now() - 10 * dayMs).toISOString(), llmScore: 10 }), // 超 72h → 出局
+    mkItem(3, { title: 'recently digested news', digestedDay: dayKey(-1), llmScore: 10 }),               // 昨天入选 → 重推窗口排除
+    mkItem(4, { title: 'old digested news', digestedDay: dayKey(-10), llmScore: 9 }),                     // 窗口外已消化 → 可回炉
+  ])
+  const doc = await runDailyDigest(mkOpts(store, {
+    llmClient: mkClient(blocksHandler), digestItems: 10, llmEnabled: false, summaryEnabled: false,
+  }))
+  assert.match(doc.markdown, /fresh eligible news/)
+  assert.match(doc.markdown, /old digested news/)
+  assert.doesNotMatch(doc.markdown, /ancient high score news/)
+  assert.doesNotMatch(doc.markdown, /recently digested news/)
+})
+
+test('v2: candidateHours=0 + redigestDays=1 回到旧无界语义（显式逃生口）', async () => {
+  const { runDailyDigest } = await import('../lib/digest-pipeline.js')
+  const dayMs = 86400e3
+  const store = await mkStore([
+    mkItem(1, { title: 'ancient but eligible', fetchedAt: new Date(Date.now() - 10 * dayMs).toISOString(), llmScore: 9 }),
+    mkItem(2, { title: 'yesterday pick again', digestedDay: new Date(Date.now() - dayMs).toISOString().slice(0, 10), llmScore: 9 }),
+  ])
+  const doc = await runDailyDigest(mkOpts(store, {
+    llmClient: mkClient(blocksHandler), digestItems: 10, llmEnabled: false, summaryEnabled: false,
+    candidateHours: 0, redigestDays: 1, // 显式关界：旧行为=全库候选+只排今天
+  }))
+  assert.match(doc.markdown, /ancient but eligible/)
+  assert.match(doc.markdown, /yesterday pick again/)
+})
+
 test('textLooksForeign: 中文标题夹带英文型号不再误判外文', async () => {
   const { textLooksForeign } = await import('../lib/digest-pipeline.js')
   // 真实误判案例：中文标题 + Windows/8GB/16GB 型号名 → 不应送翻译

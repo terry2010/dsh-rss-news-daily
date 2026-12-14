@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, renameSync, rmSync, createWriteStream, createRea
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { FeedItem, FeedSource } from './types.js'
+import { UNSCORED_PRUNE_GRACE_MS } from './types.js'
 import type { StoreMeta } from './store.js'
 import type { LogSink } from './types.js'
 
@@ -156,6 +157,9 @@ export interface QueryItemsOpts {
   minScore?: number
   /** 日报候选：排除已在某日消化过的条目（digestedDay 存 '' 非 NULL——IS NULL 一并兼容） */
   excludeDigestedDay?: string
+  /** 日报候选：排除 digestedDay >= since（YYYY-MM-DD）的条目——近 N 天已消化不再入池；
+      '' 与早于 since 的日期照常入池（digestedDay='' 字典序小于任何日期 且 NULL 走 IS NULL） */
+  excludeDigestedSince?: string
   /** 日报候选：分类白名单；空 topic 按 '综合' 归位（与内存过滤 i.topic||'综合' 同口径） */
   topics?: string[]
   /** 非分页直取上限（候选池场景）：设了就不分页不计数，total=-1+totalPending */
@@ -777,12 +781,17 @@ export class SqliteStore {
     }
     const over = this.count() - this.maxItems
     if (over <= 0) return
+    // 未评分宽限：llmScore IS NULL 且 fetchedAt 在宽限期内的条目不参与配额清退——
+    // COALESCE(llmScore,5) 会把它们按"低于库内评分地板"先清掉，而 score-on-fetch
+    // 在 runFetchCycle 的 save→prune 之后才跑，评分永远轮不到（整库冻结死锁）。
+    const grace = new Date(Date.now() - UNSCORED_PRUNE_GRACE_MS).toISOString()
+    const guard = '(llmScore IS NOT NULL OR fetchedAt <= ?)'
     if (this.pruneLowQuality()) {
       // 质量键=llmScore ?? 5：NULL 视为中档 5——未评分新条目不能被清退饿死
       // （否则它们还没轮到评分就先被删，撞上限后整库冻结）。idx_items_quality 让排序走索引不整表排序。
-      await this.pruneByIds('SELECT id FROM items ORDER BY COALESCE(llmScore, 5) ASC, fetchedAt ASC', [], over, `cap ${this.maxItems}, low-quality first`)
+      await this.pruneByIds(`SELECT id FROM items WHERE ${guard} ORDER BY COALESCE(llmScore, 5) ASC, fetchedAt ASC`, [grace], over, `cap ${this.maxItems}, low-quality first`)
     } else {
-      await this.pruneByIds('SELECT id FROM items ORDER BY fetchedAt ASC', [], over, `cap ${this.maxItems}`)
+      await this.pruneByIds(`SELECT id FROM items WHERE ${guard} ORDER BY fetchedAt ASC`, [grace], over, `cap ${this.maxItems}`)
     }
   }
 
@@ -805,6 +814,7 @@ export class SqliteStore {
     }
     if (typeof opts.minScore === 'number') { where.push('COALESCE(llmScore, MIN(10, MAX(0, score*8))) >= ?'); args.push(opts.minScore) }
     if (opts.excludeDigestedDay) { where.push('(digestedDay IS NULL OR digestedDay != ?)'); args.push(opts.excludeDigestedDay) }
+    if (opts.excludeDigestedSince) { where.push('(digestedDay IS NULL OR digestedDay < ?)'); args.push(opts.excludeDigestedSince) }
     if (opts.topics?.length) { where.push(`COALESCE(NULLIF(topic,''),'综合') IN (${opts.topics.map(() => '?').join(',')})`); args.push(...opts.topics) }
     if (opts.unread) { where.push(this.stateColsReady ? 'state_read = 0' : "json_extract(state,'$.read') IS NOT 1") }
     let from = 'FROM items'
@@ -837,7 +847,7 @@ export class SqliteStore {
     // 有筛选走真实 COUNT（索引区间有界：topic/source/date/状态列都是索引列）
     const unfiltered = !opts.day && !opts.fetchedAfter && !opts.fetchedBefore && !opts.category && !opts.source
       && !opts.sources?.length && !opts.publishedAfter && !opts.publishedBefore
-      && opts.minScore === undefined && !opts.excludeDigestedDay && !opts.topics?.length && !opts.unread && !opts.q
+      && opts.minScore === undefined && !opts.excludeDigestedDay && !opts.excludeDigestedSince && !opts.topics?.length && !opts.unread && !opts.q
     const total = skipCount ? -1
       : unfiltered ? this.visibleCount()
       : (this.db.prepare(`SELECT COUNT(*) c ${from} WHERE ${w}`).get(...args as (string | number | null)[]) as { c: number }).c

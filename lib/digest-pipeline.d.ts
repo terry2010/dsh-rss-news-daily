@@ -49,8 +49,12 @@ export interface DigestPipelineOptions {
     prefs?: Prefs;
     log?: LogSink;
     now?: Date;
-    /** 候选池 = 最近 N 小时内的条目；0=不限 */
+    /** 候选池 = 该日报日终点前最近 N 小时抓取的条目；0=不限。缺省 72h——
+        全库无界会让高 llmScore 旧条目按分数永久霸榜（旧闻混入日报的根因） */
     candidateHours?: number;
+    /** 重推窗口（天）：digestedDay 距今 N 天内（含今天）的条目不再入候选池；缺省 3。
+        digestedDay 只标"入选日"，不排除会让昨日入选条目次日原样回炉 */
+    redigestDays?: number;
     /** 跨日降权的窗口天数（dedupe.windowDays；0=不罚） */
     penaltyWindowDays?: number;
     /** force 重跑：纳入当日已推条目重算（news_regen /api/digest-run force 语义） */
