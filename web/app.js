@@ -1981,7 +1981,7 @@ async function loadPrefs() {
     renderPriceInputs(); renderStats() // 单价回填 + 费用列按最新单价重算
     $('#proxyUrl').value = r.prefs.proxyUrl || ''
     const d = r.prefs.digestOpts || {}
-    for (const [id, k] of [['dItems','digestItems'],['dPerTopic','perTopicLimit'],['dMinScore','minLlmScore'],['dScoreN','llmScoreCandidates'],['dCandH','candidateHours'],['dSumN','summaryMaxItems'],['dConc','summaryConcurrency'],['dSumLen','digestMaxLength'],['dRetDays','retentionDays'],['dMaxItems','storeMaxItems']]) $(`#${id}`).value = d[k] ?? ''
+    for (const [id, k] of [['dItems','digestItems'],['dPerTopic','perTopicLimit'],['dMinScore','minLlmScore'],['dScoreN','llmScoreCandidates'],['dCandH','candidateHours'],['dRedigest','redigestDays'],['dSumN','summaryMaxItems'],['dConc','summaryConcurrency'],['dSumLen','digestMaxLength'],['dRetDays','retentionDays'],['dMaxItems','storeMaxItems']]) $(`#${id}`).value = d[k] ?? ''
     $('#dLlmConc').value = r.prefs.llmConcurrency ?? '' // 全局 AI 并发（顶层 pref，不走 digestOpts）
     $('#dScoreFetch').checked = d.scoreOnFetch !== false
     $('#dRescore').checked = d.rescoreMissing !== false
@@ -2018,12 +2018,12 @@ $('#proxyUrl').addEventListener('input', debounce(saveProxy))
 const saveDigestOpts = async () => {
   const num = (id) => { const v = $(`#${id}`).value.trim(); return v === '' ? undefined : Number(v) }
   try {
-    const r = await post('/prefs', { digestOpts: { digestItems: num('dItems'), perTopicLimit: num('dPerTopic'), minLlmScore: num('dMinScore'), llmScoreCandidates: num('dScoreN'), candidateHours: num('dCandH'), summaryMaxItems: num('dSumN'), summaryConcurrency: num('dConc'), digestMaxLength: num('dSumLen'), scoreOnFetch: $('#dScoreFetch').checked, rescoreMissing: $('#dRescore').checked, retentionDays: num('dRetDays'), pruneLowQuality: $('#dPruneQ').checked, storeMaxItems: num('dMaxItems') } })
+    const r = await post('/prefs', { digestOpts: { digestItems: num('dItems'), perTopicLimit: num('dPerTopic'), minLlmScore: num('dMinScore'), llmScoreCandidates: num('dScoreN'), candidateHours: num('dCandH'), redigestDays: num('dRedigest'), summaryMaxItems: num('dSumN'), summaryConcurrency: num('dConc'), digestMaxLength: num('dSumLen'), scoreOnFetch: $('#dScoreFetch').checked, rescoreMissing: $('#dRescore').checked, retentionDays: num('dRetDays'), pruneLowQuality: $('#dPruneQ').checked, storeMaxItems: num('dMaxItems') } })
     state.prefs = r.prefs
     toast('参数已保存')
   } catch (e) { toast(`保存失败: ${e.message}`) }
 }
-for (const id of ['dItems', 'dPerTopic', 'dMinScore', 'dScoreN', 'dCandH', 'dSumN', 'dConc', 'dSumLen', 'dRetDays', 'dMaxItems']) $(`#${id}`)?.addEventListener('input', debounce(saveDigestOpts))
+for (const id of ['dItems', 'dPerTopic', 'dMinScore', 'dScoreN', 'dCandH', 'dRedigest', 'dSumN', 'dConc', 'dSumLen', 'dRetDays', 'dMaxItems']) $(`#${id}`)?.addEventListener('input', debounce(saveDigestOpts))
 for (const id of ['dScoreFetch', 'dRescore', 'dPruneQ']) $(`#${id}`)?.addEventListener('change', saveDigestOpts)
 // AI 并发数是顶层 pref：独立保存，空=清覆盖回默认 1
 $('#dLlmConc')?.addEventListener('input', debounce(async () => {

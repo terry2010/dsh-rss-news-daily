@@ -362,8 +362,12 @@
             <small>只让评分达到此分数的新闻进入精选。</small>
           </label>
           <label class="setting-control">精选参考最近几小时的新闻
-            <input type="number" id="dCandH" min="0" placeholder="默认不限">
-            <small>设为 0 表示不限制时间范围。</small>
+            <input type="number" id="dCandH" min="0" placeholder="默认 72">
+            <small>按抓取时间圈定候选范围，设为 0 表示不限制。</small>
+          </label>
+          <label class="setting-control">已入选新闻的重推间隔（天）
+            <input type="number" id="dRedigest" min="1" placeholder="默认 3">
+            <small>近 N 天内入选过的新闻不再重复进日报。</small>
           </label>
           <label class="setting-control">生成逐条 AI 摘要的新闻数
             <input type="number" id="dSumN" min="0" placeholder="默认 20">
@@ -575,6 +579,6 @@
 
 <script src="web/changelog.js?v=b7fd6fadf9"></script>
 <script src="web/onboarding.js?v=620ba93b6c"></script>
-<script src="web/app.js?v=5d23256ef5"></script>
+<script src="web/app.js?v=117d643d1c"></script>
 </body>
 </html>

@@ -58,6 +58,7 @@ export interface PrefsFile extends Prefs {
         perTopicLimit?: number;
         minLlmScore?: number;
         candidateHours?: number;
+        redigestDays?: number;
         llmScoreCandidates?: number;
         candidateMax?: number;
         summaryMaxItems?: number;

@@ -189,4 +189,8 @@ export interface LogSink {
     error(message: string, error?: unknown): void;
 }
 export declare const noopLog: LogSink;
+/** 未评分条目配额清退宽限（毫秒）：score-on-fetch 在 runFetchCycle 的 save→prune 之后才跑，
+ *  若不设宽限，llmScore=NULL 的新条目按 COALESCE 低分永远垫底先清——评分永远轮不到，
+ *  撞上限后整库冻结（2026-12-06 起 store.db 停更的生产死锁）。宽限内未评分条目不参与配额清退。 */
+export declare const UNSCORED_PRUNE_GRACE_MS: number;
 //# sourceMappingURL=types.d.ts.map

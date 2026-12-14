@@ -338,7 +338,11 @@ test('sof: 全部有分时 digest 零评分调用', async () => {
 test('sof: 持续热点检测——跨时段条目打 hotCycles 并渲染徽标', async () => {
   const { runDailyDigest, appendHourlyBrief } = await import('../lib/digest-pipeline.js')
   const dir = mkdtempSync(join(tmpdir(), 'rnd-hot-'))
-  const it = mkItem(1, { llmScore: 8 })
+  // 候选池按"该日报日"圈时间窗：补跑 10-28 日报时 fetchedAt 必须落在该日窗内才入选
+  const { zonedDayBounds } = await import('../lib/core/time.js')
+  const b = zonedDayBounds('2026-10-28', '')
+  const midDay = new Date((Date.parse(b.after) + Date.parse(b.before)) / 2).toISOString()
+  const it = mkItem(1, { llmScore: 8, fetchedAt: midDay, publishedAt: midDay })
   const srcMap = new Map([['src1', { title: 'Src1' }]])
   const base = { items: [it], sourcesById: srcMap, day: '2026-10-28', digestsDir: dir, minScore: 6, log: noopLog }
   await appendHourlyBrief({ ...base, time: '09:00' })
