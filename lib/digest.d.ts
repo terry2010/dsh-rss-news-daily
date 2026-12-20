@@ -32,7 +32,9 @@ export interface DigestRenderOptions {
         count: number;
     }>;
 }
-/** Escape characters that are syntactically active inside Markdown link text. */
+/** Sanitize text bound for Markdown body positions (link text, quotes, meta lines).
+ * mdLite has no backslash-escape support — `\[` still matches the link regex —
+ * so bracket chars must be removed outright, not escaped. */
 export declare function escapeLinkText(text: string): string;
 /**
  * Sanitize a feed-supplied URL for embedding as a Markdown link target.

@@ -52,7 +52,9 @@ export function desktopNotify(title: string, body: string, click: ClickTarget = 
       fire(bin, [title, body, click.url ?? '', click.flagFile ?? '', click.flagKind ?? ''])
       return
     }
-    const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    // C0/C1 控制符先剥：osascript 字符串字面量不认 \uXXXX/裸换行——标题正文来自 LLM 生成文本可能带控制符
+    const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    const esc = (s: string) => clean(s).replace(/\\/g, '\\\\').replace(/"/g, '\\"')
     fire('osascript', ['-e', `display notification "${esc(body)}" with title "${esc(title)}"`])
   } else if (platform === 'linux') {
     fire('notify-send', [title, body])

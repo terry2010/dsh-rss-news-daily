@@ -51,9 +51,11 @@ const SECTION_SUMMARY: Record<DigestLanguage, string> = { zh: '概述', en: 'Ove
 const SECTION_ITEMS: Record<DigestLanguage, string> = { zh: '重要新闻', en: 'Top Stories' }
 const SECTION_SOURCES: Record<DigestLanguage, string> = { zh: '采集源状态', en: 'Source Status' }
 
-/** Escape characters that are syntactically active inside Markdown link text. */
+/** Sanitize text bound for Markdown body positions (link text, quotes, meta lines).
+ * mdLite has no backslash-escape support — `\[` still matches the link regex —
+ * so bracket chars must be removed outright, not escaped. */
 export function escapeLinkText(text: string): string {
-  return text.replace(/[\[\]`]/g, (char) => `\\${char}`).replace(/\s+/g, ' ').trim()
+  return text.replace(/[\[\]`]+/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
 /**
@@ -107,15 +109,16 @@ export function renderDigest(options: DigestRenderOptions): string {
   ].filter((l) => l !== '').join('\n')
 
   // 领域目录：可点击锚点跳到对应领域摘要（id=领域名，mdLite 给标题生成同名锚点）
-  // topic 来自 feed 分类/源 category——先压平空白再进 markdown，防换行注入标题结构；
-  // 锚点须与前端 mdLite 的 id 规则一致（剥引号类字符+trim，空白保留）
-  const flatTopic = (t: string) => String(t).replace(/\s+/g, ' ').trim()
+  // topic 来自 feed 分类/源 category——压平空白并剥掉 []() 结构符再进 markdown：
+  // 否则 [topic](#topic) 可被注入成任意链接；锚点须与前端 mdLite 的 id 规则一致
+  // （在 flatTopic 结果上再剥引号类字符+trim，空白保留）
+  const flatTopic = (t: string) => String(t).replace(/[\s[\]()]+/g, ' ').trim()
   const mdAnchor = (t: string) => flatTopic(t).replace(/[<>"'`]/g, '').trim()
   const domainSec = options.domainSummaries?.length
     ? ['## 领域目录', '', ...options.domainSummaries.map((d) => `- **[${flatTopic(d.topic)}](#${mdAnchor(d.topic)})** · ${d.count}条 — ${d.text.replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 80)}`), ''].join('\n')
     : ''
   const itemLine = (item: (typeof options.items)[number], index: number) => {
-    const source = String(options.sourceTitles.get(item.sourceId) ?? item.sourceId).replace(/\s+/g, ' ').trim() // 源标题来自 feed——压平空白防换行注入 meta 行
+    const source = escapeLinkText(options.sourceTitles.get(item.sourceId) ?? item.sourceId) // 源标题来自 feed——压平空白+剥结构符防换行/链接注入 meta 行
     const day = itemDay(item)
     const tlRaw = (item.state?.translation || '').trim()
     const tnl0 = tlRaw.indexOf('\n')
@@ -126,10 +129,11 @@ export function renderDigest(options: DigestRenderOptions): string {
     const head = link !== ''
       ? `${index + 1}. [${title}](${link}${tip})`
       : `${index + 1}. ${title}`
-    const meta = [source, day, item.dupCount ? `同题 ${item.dupCount + 1} 家报道` : '', item.llmScore != null ? `评分 ${item.llmScore}` : '', (item.hotCycles ?? 0) >= 2 ? `🔥${item.hotCycles}时段` : '', ...(item.tags || []).map((t) => `#${String(t).replace(/\s+/g, '').slice(0, 24)}`)].filter((part) => part !== '').join(' · ') // 渲染侧再消毒：库里可能躺着修复前写入的含空白标签
+    const meta = [source, day, item.dupCount ? `同题 ${item.dupCount + 1} 家报道` : '', item.llmScore != null ? `评分 ${item.llmScore}` : '', (item.hotCycles ?? 0) >= 2 ? `🔥${item.hotCycles}时段` : '', ...(item.tags || []).map((t) => `#${escapeLinkText(String(t)).slice(0, 24)}`)].filter((part) => part !== '').join(' · ') // 渲染侧再消毒：库里可能躺着修复前写入的含空白/结构符标签
     // 逐条降级回落：aiBlocks 缺失时用 aiSummary/feed 原摘要（截 90 字），保证每条都有摘要行
     const lead = stripLeadStub(item.aiSummary || item.summary || '').slice(0, 90)
-    const reasons = item.reasons?.length ? ` · _${item.reasons.join('、')}_` : ''
+    // reasons 内嵌 item.topic/关键词（feed/用户可控）——同 escapeLinkText 口径防 [x](url) 注入
+    const reasons = item.reasons?.length ? ` · _${escapeLinkText(item.reasons.join('、'))}_` : ''
     // 中英对照：有译文的条目加中文标题行 + 译文行
     const tlTitle = tnl0 > 0 ? tlRaw.slice(0, tnl0).trim() : ''
     const tlBody = tnl0 > 0 ? tlRaw.slice(tnl0).replace(/\s+/g, ' ').trim() : ''

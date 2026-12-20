@@ -772,8 +772,9 @@ function injectDomainNav() {
   }
   const names = doms.map((h) => h.textContent.trim())
   doms.forEach((h, i) => {
-    const up = i > 0 ? `<button class="daynav hour" data-dto="${i - 1}" title="上一领域 ${names[i - 1]}">▲</button>` : '<span class="daynav off">▲</span>'
-    const down = i < doms.length - 1 ? `<button class="daynav hour" data-dto="${i + 1}" title="下一领域 ${names[i + 1]}">▼</button>` : '<span class="daynav off">▼</span>'
+    // names 是 textContent（实体已解码的原文）——标题文本可被正文内容影响，进 title 属性必须 esc（属性逃逸面）
+    const up = i > 0 ? `<button class="daynav hour" data-dto="${i - 1}" title="上一领域 ${esc(names[i - 1])}">▲</button>` : '<span class="daynav off">▲</span>'
+    const down = i < doms.length - 1 ? `<button class="daynav hour" data-dto="${i + 1}" title="下一领域 ${esc(names[i + 1])}">▼</button>` : '<span class="daynav off">▼</span>'
     const back = tocH2 ? '<button class="daynav hour" data-dtoc="1" title="返回领域目录">⤴</button>' : ''
     h.insertAdjacentHTML('beforeend', ` ${up} ${down} ${back}`)
   })
@@ -1053,8 +1054,9 @@ function upgradeTopicRefs(article, md) {
     const nums = cluster.map((x) => +x.textContent.trim())
     const pop = nums.map((n) => {
       const r = refMap.get(n)
-      // r.url 来自原始 markdown（feed 链路，可能带引号/尖括号）——必须转义，防 href 属性逃逸（audit P1）
-      return `<a class="cite-it" href="${esc(r.url)}" target="_blank" rel="noopener"><b>${n}</b><span><i>${esc(r.title)}</i><small>${esc(r.tail)}</small></span></a>`
+      // r.url 来自原始 markdown（feed 链路，可能带引号/尖括号）——必须转义，防 href 属性逃逸（audit P1）；
+      // 再过 safeUrl 白名单：存量专题 md 可能是修复前生成的，javascript: scheme 不许进 href（纵深防御）
+      return `<a class="cite-it" href="${esc(safeUrl(r.url) || '#')}" target="_blank" rel="noopener"><b>${n}</b><span><i>${esc(r.title)}</i><small>${esc(r.tail)}</small></span></a>`
     }).join('')
     const sup = document.createElement('sup')
     sup.className = 'cite'
@@ -1285,7 +1287,10 @@ function renderTpSrcs() {
 let tpSeq = 0 // 预览请求序号：仅最新一轮允许写预览区
 let tpPage = 1 // 入文集翻页（参数一变重置回 1）
 let tpSrcFilter = null // 预览源 tag 过滤（仅展示，不动 tpSel 选择）
-const tpPreviewItem = (i) => { const u = safeUrl(i.link); return `<div class="pv-item"><i>${esc(i.source || '')}</i> <i>${esc(i.date || '')}</i> ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(i.title)}</a>` : esc(i.title)} <span class="score ${i.score >= 8 ? 's-hi' : i.score >= 5 ? 's-mid' : 's-lo'}">${i.score || '—'}</span>${i.dupCount ? ` <i>同题${i.dupCount + 1}家</i>` : ''}</div>` }
+// score/dupCount 走 Number() 归一：SQLite 列是动态类型，导入的 ndjson 可塞 TEXT 进 REAL/INTEGER
+// 列——原样插值会把字符串当 HTML 注入（itemHtml 的 scoreBadge 有 typeof 兜底，这里对齐）
+const tpNum = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0 }
+const tpPreviewItem = (i) => { const u = safeUrl(i.link); const sc = tpNum(i.score); const dc = tpNum(i.dupCount); return `<div class="pv-item"><i>${esc(i.source || '')}</i> <i>${esc(i.date || '')}</i> ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(i.title)}</a>` : esc(i.title)} <span class="score ${sc >= 8 ? 's-hi' : sc >= 5 ? 's-mid' : 's-lo'}">${sc || '—'}</span>${dc ? ` <i>同题${dc + 1}家</i>` : ''}</div>` }
 async function tpLoadPage(page) {
   const p = tpParams()
   const gen = $('#btnTpGen')
@@ -1296,20 +1301,20 @@ async function tpLoadPage(page) {
     if (seq !== tpSeq) return
     tpPage = r.page
     const srcTags = (r.sources || []).length > 1
-      ? `<div class="tp-tags"><button type="button" class="tp-tag${tpSrcFilter ? '' : ' on'}" data-tpsrc="">全部 ${r.capCount}</button>`
-        + (r.sources || []).map((s) => `<button type="button" class="tp-tag${tpSrcFilter === s.id ? ' on' : ''}" data-tpsrc="${esc(s.id)}">${esc(s.title)} ${s.count}</button>`).join('') + '</div>'
+      ? `<div class="tp-tags"><button type="button" class="tp-tag${tpSrcFilter ? '' : ' on'}" data-tpsrc="">全部 ${tpNum(r.capCount)}</button>`
+        + (r.sources || []).map((s) => `<button type="button" class="tp-tag${tpSrcFilter === s.id ? ' on' : ''}" data-tpsrc="${esc(s.id)}">${esc(s.title)} ${tpNum(s.count)}</button>`).join('') + '</div>'
       : ''
     $('#tpPreview').innerHTML = srcTags
-      + `<div class="pv-head tp-stats">命中 ${r.hitCount} 条 · 去重后 ${r.dedupCount} 条 · 入文 ${r.capCount} 条</div>`
+      + `<div class="pv-head tp-stats">命中 ${tpNum(r.hitCount)} 条 · 去重后 ${tpNum(r.dedupCount)} 条 · 入文 ${tpNum(r.capCount)} 条</div>`
       + (r.items || []).map(tpPreviewItem).join('')
     $('#tpPreview').hidden = false
-    const pc = r.pageCount || 1
-    const fc = r.filterCount ?? r.capCount
+    const pc = tpNum(r.pageCount) || 1
+    const fc = tpNum(r.filterCount ?? r.capCount)
     $('#tpPager').innerHTML = pc > 1
-      ? `<button data-tppg="${tpPage - 1}" ${tpPage <= 1 ? 'disabled' : ''}>‹ 上一页</button><span>${tpPage} / ${pc} 页（共 ${fc} 条）</span><button data-tppg="${tpPage + 1}" ${tpPage >= pc ? 'disabled' : ''}>下一页 ›</button>`
+      ? `<button data-tppg="${tpNum(tpPage) - 1}" ${tpPage <= 1 ? 'disabled' : ''}>‹ 上一页</button><span>${tpNum(tpPage)} / ${pc} 页（共 ${fc} 条）</span><button data-tppg="${tpNum(tpPage) + 1}" ${tpPage >= pc ? 'disabled' : ''}>下一页 ›</button>`
       : `<span>共 ${fc} 条</span>`
-    $('#tpPager').hidden = r.capCount === 0
-    gen.disabled = r.capCount === 0 // 命中 0 禁用生成（用户自会换条件）
+    $('#tpPager').hidden = tpNum(r.capCount) === 0
+    gen.disabled = tpNum(r.capCount) === 0 // 命中 0 禁用生成（用户自会换条件）
   } catch (e) {
     if (seq === tpSeq) { $('#tpPreview').innerHTML = `<div class="pv-head" style="color:var(--err)">预览失败: ${esc(e.message)}</div>`; $('#tpPreview').hidden = false }
   }
@@ -1788,7 +1793,7 @@ function renderSources() {
       <div class="src-info">
         <b>${esc(s.title)}</b> <span class="tag">${esc(s.category)}</span>${s.builtin ? '<span class="tag dim">内置</span>' : ''}
         <div class="src-url">${esc(s.url)}</div>
-        ${s.health?.lastError ? `<div class="src-err">✗ ${esc(s.health.lastError)}${s.health.cooldownUntil ? ' · 冷却中' : ''}</div>` : `<div class="src-ok">✓ ${s.health?.ok || 0} 次成功${s.health?.avgMs ? ` · ${Math.round(s.health.avgMs)}ms` : ''}</div>`}
+        ${s.health?.lastError ? `<div class="src-err">✗ ${esc(s.health.lastError)}${s.health.cooldownUntil ? ' · 冷却中' : ''}</div>` : `<div class="src-ok">✓ ${tpNum(s.health?.ok)} 次成功${s.health?.avgMs ? ` · ${Math.round(s.health.avgMs)}ms` : ''}</div>`}
       </div>
       <div class="src-actions">
         <button data-src-act="retry" data-id="${esc(s.url)}" title="${s.health?.lastError || s.health?.cooldownUntil ? '复活并重试该源' : '立即抓取该源'}">${s.health?.lastError || s.health?.cooldownUntil ? '↻ 重试' : '↻ 抓取'}</button>
@@ -1810,7 +1815,7 @@ function renderSources() {
       <label><input type="checkbox" data-f="brief" ${s.brief !== false ? 'checked' : ''}> 进快报</label>
       <label><input type="checkbox" data-f="digest" ${s.digest !== false ? 'checked' : ''}> 进日报</label>
       <label><input type="checkbox" data-f="useProxy" ${s.proxy === true || typeof s.proxy === 'string' ? 'checked' : ''}> 使用代理</label>
-      <label>最小冷却小时 <input type="number" min="0" step="1" data-f="cooldownHours" value="${s.cooldownHours ?? ''}" placeholder="24"></label>
+      <label>最小冷却小时 <input type="number" min="0" step="1" data-f="cooldownHours" value="${esc(s.cooldownHours ?? '')}" placeholder="24"></label>
       <button data-src-act="cancel" data-id="${esc(s.url)}">完成</button>
     </div>` : ''}
     </div>`).join('') + renderDeletedSrcs()
@@ -2530,6 +2535,7 @@ $('#btnShowOnboard')?.addEventListener('click', () => {
 // ---- token 统计（彩蛋：版本号点 10 次解锁） ----
 let statsData = null
 const fmtTok = (n) => { // ≥1e6 进位 M；小数去尾零（3.0M→3M，21.9M 保一位）
+  n = Number(n) || 0 // 先归一：statsData 是服务端 JSON，异常值（字符串）不能原样进 HTML 插值
   const u = n >= 1e6 ? [n / 1e6, 'M'] : n >= 1000 ? [n / 1000, 'k'] : null
   return u ? `${parseFloat(u[0].toFixed(1))}${u[1]}` : `${n}`
 }
@@ -2572,7 +2578,7 @@ function renderStats() {
     body.innerHTML = filtered.length
       ? `<div class="st-sum"><div class="st-sum-l1"><strong>汇总${rangeTxt ? `（${rangeTxt}）` : ''}</strong><span class="st-io">${fmtTok(sum.in)} / ${fmtTok(sum.out)}${sum.cached ? ` ·缓${fmtTok(sum.cached)}` : ''}</span>${showCost ? `<span class="st-cost">约¥${fmtCost(sum.cost)}</span>` : ''}</div>`
         + `<div class="st-chips">${STAT_FEATURES.map(([f]) => `<span class="st-f">${fchip(f, fsum[f], fsum[f].legacy)}</span>`).join('')}</div></div>`
-        + filtered.map(([d, v]) => `<div class="st-row"><div class="st-r1"><span class="st-date">${d}</span><span class="st-io">${fmtTok(v.in)} / ${fmtTok(v.out)}${v.cached ? ` ·缓${fmtTok(v.cached)}` : ''}</span>${showCost ? `<span class="st-cost">约¥${fmtCost(rowCost(v))}</span>` : ''}</div>`
+        + filtered.map(([d, v]) => `<div class="st-row"><div class="st-r1"><span class="st-date">${esc(d)}</span><span class="st-io">${fmtTok(v.in)} / ${fmtTok(v.out)}${v.cached ? ` ·缓${fmtTok(v.cached)}` : ''}</span>${showCost ? `<span class="st-cost">约¥${fmtCost(rowCost(v))}</span>` : ''}</div>`
           + `<div class="st-r2">${STAT_FEATURES.map(([f]) => `<span class="st-f">${fchip(f, v.featureIO?.[f] ?? { in: 0, out: 0, cached: 0 }, v.featureIO?.[f] ? 0 : (v[f] ?? 0))}</span>`).join('')}</div></div>`).join('')
         + (fsum.digest.legacy || fsum.score.legacy || fsum.translate.legacy || fsum.topic.legacy ? '<p class="stats-note">带「旧」后缀=早期数据未拆输入/输出，仅合计值，不计入费用；「缓」= 命中缓存的输入 token，不计入「输入」列</p>' : '<p class="stats-note">「缓」= 命中缓存的输入 token，不计入「输入」列</p>')
       : '<p class="empty">暂无数据</p>'

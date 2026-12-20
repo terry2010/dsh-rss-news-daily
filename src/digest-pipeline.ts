@@ -97,6 +97,10 @@ const writeFileAtomic = async (file: string, data: string): Promise<void> => {
   await rename(tmp, file)
 }
 
+/** feed 可控的 topic/源名/标签进 markdown 前的结构符消毒：mdLite 无反斜杠转义，
+ *  空白折叠 + 剥掉 []()——否则 [x](url) 原样成链（标题结构/链接注入）。 */
+const mdTopic = (t: unknown): string => String(t ?? '').replace(/[\s[\]()]+/g, ' ').trim()
+
 /** 日报候选默认时间界（小时）：未配置 candidateHours 时按"近 3 天抓取"收口 */
 const DEFAULT_CANDIDATE_HOURS = 72
 /** 重推窗口默认（天）：digestedDay 在近 N 天内的条目不再入候选 */
@@ -425,8 +429,9 @@ export async function appendHourlyBrief(opts: {
   }
   // LLM 不可用/空回复时的抽取式兜底：点名 Top 标题，不再是无内容的"领域有更新"
   if (!brief) {
-    const tops = [...scored].sort((a, b) => keyOf(b) - keyOf(a)).slice(0, 3).map((it) => `「${zhTitleOf(it)}」`).join('、')
-    brief = `本时段 ${scored.length} 条入选（${[...groups.keys()].slice(0, 4).join('、')}），要点：${tops}。`
+    // 兜底文案同样进 > 引用行渲染——标题/topic 是 feed 可控，须过 mdTopic 剥结构符防注入链接
+    const tops = [...scored].sort((a, b) => keyOf(b) - keyOf(a)).slice(0, 3).map((it) => `「${mdTopic(zhTitleOf(it))}」`).join('、')
+    brief = `本时段 ${scored.length} 条入选（${[...groups.keys()].slice(0, 4).map((t) => mdTopic(t) || '综合').join('、')}），要点：${tops}。`
   }
 
   // 逐行 > 前缀：mdLite 把连续引用行合并成一个白色卡片（保卡片底色；碎片化 bug 已修）
@@ -437,8 +442,12 @@ export async function appendHourlyBrief(opts: {
   lines.push('### 领域速览', '')
   for (const [topic, list] of groups) {
     const top = Math.round(Math.max(...list.map(keyOf))) // 显示入选键：启发式入选的条目也显示其实分（取整），不再是 0
-    // 与日报目录同款锚点：#### topic 标题 id 即领域名，点击走 fastScrollTo 快速跳
-    lines.push(`- **[${topic}](#${topic})** ${list.length} 条 · 最高 ${top} 分`)
+    // 与日报目录同款锚点：#### topic 标题 id 即领域名，点击走 fastScrollTo 快速跳。
+    // topic 可来自 feed 分类——链接文本/锚点剥掉 markdown 结构符（mdLite 无反斜杠转义，[x](url) 会原样成链），
+    // 锚点再按 mdLite id 规则剥引号类字符，与下方 #### 标题（同一 mdTopic 口径）保持一致
+    const safeTopic = mdTopic(topic) || '综合'
+    const anchor = safeTopic.replace(/[<>"'`]/g, '').trim()
+    lines.push(`- **[${safeTopic}](#${anchor})** ${list.length} 条 · 最高 ${top} 分`)
   }
   lines.push('', '### 重要新闻', '')
   // itemTime：逐条 HH:mm（ISO 是 UTC——必须按 timezone 格式化，不能切字符串）
@@ -449,16 +458,16 @@ export async function appendHourlyBrief(opts: {
     return `${String(Number(p.find((x) => x.type === 'hour')?.value ?? 0) % 24).padStart(2, '0')}:${p.find((x) => x.type === 'minute')?.value ?? '00'}`
   }
   for (const [topic, list] of groups) {
-    lines.push(`#### ${String(topic).replace(/\s+/g, ' ').trim()}`) // topic 可来自 feed 分类——压平空白防注入标题结构
+    lines.push(`#### ${mdTopic(topic) || '综合'}`) // 与领域速览同一消毒口径：feed 分类可注入 [x](url) 标题结构
     for (const it of list) {
-      const src = String(opts.sourcesById.get(it.sourceId)?.title ?? it.sourceId).replace(/\s+/g, ' ').trim() // 源标题 feed 可控——压平空白防换行注入 meta 行
-      const meta = [src, ...(it.tags ?? []).map((t) => `#${String(t).replace(/\s+/g, '').slice(0, 24)}`)].join(' · ') // 渲染侧再消毒：兼容修复前入库的脏值
+      const src = mdTopic(opts.sourcesById.get(it.sourceId)?.title ?? it.sourceId) // 源标题 feed 可控——压平空白+剥结构符防换行/链接注入 meta 行
+      const meta = [src, ...(it.tags ?? []).map((t) => `#${mdTopic(t).replace(/ /g, '').slice(0, 24)}`)].join(' · ') // 渲染侧再消毒：兼容修复前入库的脏值
       const zhTitle = zhTitleOf(it)
-      const safeTitle = zhTitle.replace(/[\[\]()\n]/g, ' ').trim() // 防 []() 破坏 markdown 链接语法
+      const safeTitle = mdTopic(zhTitle) // 防 []() 破坏 markdown 链接语法（顺带折叠空白/控制符）
       const safeLink = safeLinkUrl(it.link) || '#' // 与日报同口径：http(s) 白名单+空白/括号百分号编码——弱化版会把带空格/引号的 link 截断成断链
       const tip = zhTitle.trim() !== it.title.trim() ? ` "${it.title.replace(/"/g, "'").replace(/\s+/g, ' ').trim()}"` : ''
       const itm = opts.itemTime ? `${hmItem(it.publishedAt || it.fetchedAt)} ` : ''
-      const llmReason = it.llmReason ? it.llmReason.replace(/\s+/g, ' ').trim().slice(0, 60) : '' // 渲染侧再消毒：兼容修复前入库的脏值
+      const llmReason = it.llmReason ? mdTopic(it.llmReason).slice(0, 60) : '' // 渲染侧再消毒：兼容修复前入库的脏值（LLM 产出可夹带 [x](url)，走 mdLite 会成链）
       lines.push(`- **${itm}[${safeTitle}](${safeLink}${tip})**  \n  ${meta}${llmReason ? ` — ${llmReason}` : ''}`)
     }
     lines.push('')
