@@ -5,7 +5,7 @@ export interface SqliteStoreOptions {
     path: string;
     /** 数量上限：数字或实时读取函数（偏好覆盖走后者，改设置即生效） */
     maxItems?: number | (() => number);
-    /** 内存窗口上限（默认 30000）——与 maxItems(库配额) 解耦：高摄入用户把配额调到
+    /** 内存窗口上限（默认 5000）——与 maxItems(库配额) 解耦：高摄入用户把配额调到
         百万/十亿级后窗口仍只物化最近 N 条，不调即 OOM；窗口=工作集不是数据边界 */
     windowItems?: number;
     retentionDays?: () => number;

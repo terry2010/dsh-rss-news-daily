@@ -137,7 +137,7 @@ export function apply(ctx: Context, config: ConfigType) {
   const uiActive = { apiAt: 0, gestureAt: 0 } // 双戳：apiAt=页面开着的心跳（statusbar 2s 轮询）；gestureAt=真实手势——开页面挂机≠在用
   const store = new SqliteStore({
     path: join(dataDir, 'store.db'), maxItems: () => prefs.get().digestOpts?.storeMaxItems ?? config.fetch.maxStoredItems, log,
-    windowItems: 30_000, // 内存工作集硬顶——与库配额解耦：storeMaxItems 调再大，窗口也只背最近 3 万条
+    windowItems: 5_000, // 内存工作集硬顶——与库配额解耦：storeMaxItems 调再大，窗口也只背最近 5 千条（全列物化 ~300MB→~50MB；窗口外查询走 queryItems 下推）
     retentionDays: () => prefs.get().digestOpts?.retentionDays ?? 90,
     pruneLowQuality: () => prefs.get().digestOpts?.pruneLowQuality ?? true,
     fts: probe.fts,
@@ -1004,6 +1004,11 @@ export function apply(ctx: Context, config: ConfigType) {
       return { ok: true, items: doc.itemCount, degraded: doc.degraded }
     },
     searchItems: (q, limit = 20) => {
+      const qi = (store as { queryItems?: (o: { q?: string; sort?: string; limit?: number; lite?: boolean }) => { items: FeedItem[] } }).queryItems
+      if (qi) { // FTS/LIKE 下推 DB——内存窗口只有最近 5000 条，旧条目靠库内 trigram 索引照样搜到
+        return qi.call(store, { q, sort: 'fetched', limit: Math.max(1, limit), lite: true }).items
+          .map((i) => ({ id: i.id, title: i.title, link: i.link, topic: i.topic, fetchedAt: i.fetchedAt, digestedDay: i.digestedDay }))
+      }
       const needle = q.toLowerCase()
       return store.items
         .filter((i) => !i.state.hidden && `${i.title} ${i.summary}`.toLowerCase().includes(needle))
