@@ -439,8 +439,16 @@ export async function updateSource(store: StoreLike, urlOrId: string, patch: {
   const builtin = builtinCatalog().find((s) => normalizeUrl(s.url) === id)
     ?? builtinCatalog().find((s) => s.url === urlOrId)
   const existing = store.sources.find((s) => s.id === id || normalizeUrl(s.url) === id)
-  const newUrl = typeof patch.url === 'string' && patch.url ? patch.url : undefined
+  // 改 URL 先消毒：裸域补 https（与 addSource 同口径），协议白名单卡掉 javascript:/ftp: 等垃圾值
+  const newUrl = typeof patch.url === 'string' && patch.url.trim() ? normalizeAddUrl(patch.url.trim()) : undefined
+  if (newUrl && !/^https?:\/\//i.test(newUrl)) throw new Error(`非法源地址（仅支持 http/https）: ${newUrl}`)
   const newId = newUrl ? normalizeUrl(newUrl) : undefined
+  // 改 URL=改身份：撞上其它源（用户源或内置目录）的规范化地址时 upsert 会静默覆盖对方行——先拒
+  if (newId && newId !== id) {
+    const clash = store.sources.some((s) => s !== existing && normalizeUrl(s.url) === newId)
+      || builtinCatalog().some((b) => normalizeUrl(b.url) === newId)
+    if (clash) throw new Error(`目标地址已被其他源占用: ${newUrl}`)
+  }
   if (existing) {
     const oldId = existing.id
     if (newUrl && newId !== existing.id) { // 改 URL=改身份：id 重算 + 健康表迁移到新 id
@@ -469,8 +477,12 @@ export async function updateSource(store: StoreLike, urlOrId: string, patch: {
       proxy: patch.proxy === null ? undefined : patch.proxy, cooldownHours: patch.cooldownHours === null ? undefined : patch.cooldownHours,
     }))
   } else {
+    // PATCH 不存在的源会落到这里新建——urlOrId 原样入库前必须过协议白名单，
+    // 否则 javascript:/ftp: 等垃圾值能绕过 addSource 的抓取校验直接落库
+    const finalUrl = newUrl ?? urlOrId
+    if (!/^https?:\/\//i.test(finalUrl)) throw new Error(`非法源地址（仅支持 http/https）: ${finalUrl}`)
     store.addSource(toFeedSource({
-      url: newUrl ?? urlOrId, title: patch.title || builtin?.name || newUrl || urlOrId, category: patch.category ?? builtin?.category,
+      url: finalUrl, title: patch.title || builtin?.name || finalUrl, category: patch.category ?? builtin?.category,
       enabled: patch.enabled ?? currentEnabled, summarize: patch.summarize ?? true,
       proxy: patch.proxy === null ? undefined : patch.proxy, cooldownHours: patch.cooldownHours === null ? undefined : patch.cooldownHours,
     }))

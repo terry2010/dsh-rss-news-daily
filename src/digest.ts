@@ -59,14 +59,15 @@ export function escapeLinkText(text: string): string {
 /**
  * Sanitize a feed-supplied URL for embedding as a Markdown link target.
  * Only http(s) URLs are allowed; control characters are stripped and
- * whitespace/parens/backticks are percent-encoded so a hostile feed cannot
- * break out of the link or inject arbitrary Markdown.
+ * whitespace/parens/backticks/quotes/angle-brackets are percent-encoded so a
+ * hostile feed cannot break out of the link, inject arbitrary Markdown, or
+ * smuggle `"`/`<`/`>` into downstream attribute injection surfaces.
  */
 export function safeLinkUrl(link: string): string {
   const trimmed = (link ?? '').trim()
   if (!/^https?:\/\//i.test(trimmed)) return ''
   const cleaned = trimmed.replace(/[\u0000-\u001f\u007f]/g, '')
-  return cleaned.replace(/[()\s`]/g, (char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`)
+  return cleaned.replace(/[()\s`"<>]/g, (char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`)
 }
 
 /** How old an item looks: publish date, falling back to fetch date. */
@@ -106,11 +107,15 @@ export function renderDigest(options: DigestRenderOptions): string {
   ].filter((l) => l !== '').join('\n')
 
   // 领域目录：可点击锚点跳到对应领域摘要（id=领域名，mdLite 给标题生成同名锚点）
+  // topic 来自 feed 分类/源 category——先压平空白再进 markdown，防换行注入标题结构；
+  // 锚点须与前端 mdLite 的 id 规则一致（剥引号类字符+trim，空白保留）
+  const flatTopic = (t: string) => String(t).replace(/\s+/g, ' ').trim()
+  const mdAnchor = (t: string) => flatTopic(t).replace(/[<>"'`]/g, '').trim()
   const domainSec = options.domainSummaries?.length
-    ? ['## 领域目录', '', ...options.domainSummaries.map((d) => `- **[${d.topic}](#${d.topic})** · ${d.count}条 — ${d.text.replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 80)}`), ''].join('\n')
+    ? ['## 领域目录', '', ...options.domainSummaries.map((d) => `- **[${flatTopic(d.topic)}](#${mdAnchor(d.topic)})** · ${d.count}条 — ${d.text.replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 80)}`), ''].join('\n')
     : ''
   const itemLine = (item: (typeof options.items)[number], index: number) => {
-    const source = options.sourceTitles.get(item.sourceId) ?? item.sourceId
+    const source = String(options.sourceTitles.get(item.sourceId) ?? item.sourceId).replace(/\s+/g, ' ').trim() // 源标题来自 feed——压平空白防换行注入 meta 行
     const day = itemDay(item)
     const tlRaw = (item.state?.translation || '').trim()
     const tnl0 = tlRaw.indexOf('\n')
@@ -121,7 +126,7 @@ export function renderDigest(options: DigestRenderOptions): string {
     const head = link !== ''
       ? `${index + 1}. [${title}](${link}${tip})`
       : `${index + 1}. ${title}`
-    const meta = [source, day, item.dupCount ? `同题 ${item.dupCount + 1} 家报道` : '', item.llmScore != null ? `评分 ${item.llmScore}` : '', (item.hotCycles ?? 0) >= 2 ? `🔥${item.hotCycles}时段` : '', ...(item.tags || []).map((t) => `#${t}`)].filter((part) => part !== '').join(' · ')
+    const meta = [source, day, item.dupCount ? `同题 ${item.dupCount + 1} 家报道` : '', item.llmScore != null ? `评分 ${item.llmScore}` : '', (item.hotCycles ?? 0) >= 2 ? `🔥${item.hotCycles}时段` : '', ...(item.tags || []).map((t) => `#${String(t).replace(/\s+/g, '').slice(0, 24)}`)].filter((part) => part !== '').join(' · ') // 渲染侧再消毒：库里可能躺着修复前写入的含空白标签
     // 逐条降级回落：aiBlocks 缺失时用 aiSummary/feed 原摘要（截 90 字），保证每条都有摘要行
     const lead = stripLeadStub(item.aiSummary || item.summary || '').slice(0, 90)
     const reasons = item.reasons?.length ? ` · _${item.reasons.join('、')}_` : ''
@@ -145,7 +150,7 @@ export function renderDigest(options: DigestRenderOptions): string {
   const summaryByTopic = new Map((options.domainSummaries ?? []).map((d) => [d.topic, d]))
   const sectionParts: string[] = [`## ${SECTION_ITEMS[options.language]}`, '']
   for (const [topic, list] of byTopic) {
-    sectionParts.push(`### ${topic}`, '')
+    sectionParts.push(`### ${flatTopic(topic)}`, '')
     const dom = summaryByTopic.get(topic)
     if (dom) sectionParts.push(`> ${dom.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`, '')
     sectionParts.push(...list.map(({ item, index }) => itemLine(item, index)), '')

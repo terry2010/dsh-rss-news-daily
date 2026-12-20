@@ -4,7 +4,7 @@
  * 所有条目变更写穿透；meta/sources/health 内存镜像 + save 落盘。
  */
 import { DatabaseSync } from 'node:sqlite'
-import { existsSync, mkdirSync, renameSync, rmSync, createWriteStream, createReadStream, statSync, readdirSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, rmSync, createWriteStream, createReadStream, statSync, readdirSync, openSync, readSync, closeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import type { FeedItem, FeedSource } from './types.js'
@@ -19,6 +19,29 @@ const jsonColumn = (raw: unknown, fallback: unknown): unknown => {
   try { const v = JSON.parse(raw as string); return v ?? fallback } catch { return fallback }
 }
 const freshItemState = (): FeedItem['state'] => ({ read: false, hidden: false, liked: 0 })
+
+/** 廉价 SQLite 完整性门：16 字节魔数 + sqlite_master 探页。备份恢复链路
+    （stageRestore/applyPendingRestore/restoreFrom）共用——非 db/截断/坏页文件
+    顶掉好库前先拦下，避免 load 失败→隔离→全库清空。
+    探针先只读开（不触 WAL 回写）；WAL 库缺 -shm 时只读可能打不开，退回读写开
+    （close 时 checkpoint 进主库，数据无损；wal/shm 副产物留在暂存目录无妨）。 */
+export function isSqliteFile(file: string): boolean {
+  let fd: number
+  try { fd = openSync(file, 'r') } catch { return false }
+  try {
+    const buf = Buffer.alloc(16)
+    if (readSync(fd, buf, 0, 16, 0) !== 16 || buf.toString('latin1') !== 'SQLite format 3\0') return false
+  } catch { return false } finally { try { closeSync(fd) } catch { /* 幂等 */ } }
+  for (const readOnly of [true, false]) {
+    let db: DatabaseSync | undefined
+    try {
+      db = new DatabaseSync(file, { readOnly })
+      db.prepare('SELECT 1 FROM sqlite_master LIMIT 1').get()
+      return true
+    } catch { /* 损坏或只读受限——试下一档 */ } finally { try { db?.close() } catch { /* 幂等 */ } }
+  }
+  return false
+}
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS items (
@@ -400,6 +423,8 @@ export class SqliteStore {
       用 renameSync 不用 copyFileSync：pending 与目标同目录同文件系统，rename 是 O(1) 原子换名——
       大库恢复从"同步拷贝 GB 级文件（分钟级冻结）"变瞬时。 */
   async restoreFrom(file: string): Promise<void> {
+    // 先验后换：坏档 rename 进来再 load 失败会走隔离路径——旧库已 rm = 数据全丢
+    if (!isSqliteFile(file)) throw new Error('恢复文件不是有效的 SQLite 数据库（store.db 损坏或备份不完整）')
     try { this.db.close() } catch { /* 幂等 */ }
     for (const ext of ['', '-wal', '-shm']) rmSync(`${this.path}${ext}`, { force: true })
     renameSync(file, this.path)

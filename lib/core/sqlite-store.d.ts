@@ -1,6 +1,12 @@
 import type { FeedItem, FeedSource } from './types.js';
 import type { StoreMeta } from './store.js';
 import type { LogSink } from './types.js';
+/** 廉价 SQLite 完整性门：16 字节魔数 + sqlite_master 探页。备份恢复链路
+    （stageRestore/applyPendingRestore/restoreFrom）共用——非 db/截断/坏页文件
+    顶掉好库前先拦下，避免 load 失败→隔离→全库清空。
+    探针先只读开（不触 WAL 回写）；WAL 库缺 -shm 时只读可能打不开，退回读写开
+    （close 时 checkpoint 进主库，数据无损；wal/shm 副产物留在暂存目录无妨）。 */
+export declare function isSqliteFile(file: string): boolean;
 export interface SqliteStoreOptions {
     path: string;
     /** 数量上限：数字或实时读取函数（偏好覆盖走后者，改设置即生效） */

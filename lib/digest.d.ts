@@ -37,8 +37,9 @@ export declare function escapeLinkText(text: string): string;
 /**
  * Sanitize a feed-supplied URL for embedding as a Markdown link target.
  * Only http(s) URLs are allowed; control characters are stripped and
- * whitespace/parens/backticks are percent-encoded so a hostile feed cannot
- * break out of the link or inject arbitrary Markdown.
+ * whitespace/parens/backticks/quotes/angle-brackets are percent-encoded so a
+ * hostile feed cannot break out of the link, inject arbitrary Markdown, or
+ * smuggle `"`/`<`/`>` into downstream attribute injection surfaces.
  */
 export declare function safeLinkUrl(link: string): string;
 /**

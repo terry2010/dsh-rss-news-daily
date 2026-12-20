@@ -1285,7 +1285,7 @@ function renderTpSrcs() {
 let tpSeq = 0 // 预览请求序号：仅最新一轮允许写预览区
 let tpPage = 1 // 入文集翻页（参数一变重置回 1）
 let tpSrcFilter = null // 预览源 tag 过滤（仅展示，不动 tpSel 选择）
-const tpPreviewItem = (i) => `<div class="pv-item"><i>${esc(i.source || '')}</i> <i>${esc(i.date || '')}</i> ${i.link ? `<a href="${esc(i.link)}" target="_blank" rel="noopener">${esc(i.title)}</a>` : esc(i.title)} <span class="score ${i.score >= 8 ? 's-hi' : i.score >= 5 ? 's-mid' : 's-lo'}">${i.score || '—'}</span>${i.dupCount ? ` <i>同题${i.dupCount + 1}家</i>` : ''}</div>`
+const tpPreviewItem = (i) => { const u = safeUrl(i.link); return `<div class="pv-item"><i>${esc(i.source || '')}</i> <i>${esc(i.date || '')}</i> ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(i.title)}</a>` : esc(i.title)} <span class="score ${i.score >= 8 ? 's-hi' : i.score >= 5 ? 's-mid' : 's-lo'}">${i.score || '—'}</span>${i.dupCount ? ` <i>同题${i.dupCount + 1}家</i>` : ''}</div>` }
 async function tpLoadPage(page) {
   const p = tpParams()
   const gen = $('#btnTpGen')
@@ -1934,7 +1934,7 @@ $('#btnAddSrc').addEventListener('click', async () => { // 测试：抓 feed 预
     const pv = await post('/sources', { action: 'preview', url, title: $('#newSrcTitle').value.trim() || undefined, category: $('#newSrcCatNew').value.trim() || $('#newSrcCat').value || undefined })
     srcPreview = pv
     $('#srcPreview').innerHTML = `<div class="pv-head">✓ ${esc(pv.title)}${pv.category ? ` · ${esc(pv.category)}` : ''}${pv.viaProxy ? ' · 代理' : ''}</div>`
-      + pv.items.map((i) => `<div class="pv-item">· ${i.link ? `<a href="${esc(i.link)}" target="_blank" rel="noopener">${esc(i.title)}</a>` : esc(i.title)}</div>`).join('')
+      + pv.items.map((i) => { const u = safeUrl(i.link); return `<div class="pv-item">· ${u ? `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(i.title)}</a>` : esc(i.title)}</div>` }).join('')
       + `<div class="pv-count">共 ${pv.items.length} 条示例（实际条目更多）</div>`
     $('#srcPreview').hidden = false
     // 5 秒倒计时后自动添加；期间可点按钮立即确认，或改网址取消
@@ -2113,7 +2113,7 @@ function renderPrefs() {
   $('#prefsView').innerHTML = WT_TABLES.map(([t, l]) => sec(t, l)).join('')
     + `<h4>屏蔽词</h4>${bans}<div class="pref"><input id="banNew" placeholder="新增屏蔽词" style="width:140px"> <button id="banAdd">＋</button></div>`
     + '<p class="hint" style="margin-top:8px">修改自动生效</p>'
-    + (hist.length ? '<h4>最近调教</h4>' + hist.map((h) => `<div class="hist">${esc(h.at?.slice(0, 16))} — ${esc(h.text)} <i>${(h.actions || []).join('; ')}</i></div>`).join('') : '')
+    + (hist.length ? '<h4>最近调教</h4>' + hist.map((h) => `<div class="hist">${esc(h.at?.slice(0, 16))} — ${esc(h.text)} <i>${esc((h.actions || []).join('; '))}</i></div>`).join('') : '')
 }
 // 采集面板当前编辑值（加删前收割，保住未保存的输入）
 const harvestWeights = () => {

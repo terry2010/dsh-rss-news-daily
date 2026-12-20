@@ -8,6 +8,7 @@ import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { zipEntries, unzipEntries, type ZipEntry } from './core/zip.js'
+import { isSqliteFile } from './core/sqlite-store.js'
 
 export const backupDirOf = (d: string) => join(d.replace(/^~(?=$|\/)/, homedir()))
 
@@ -110,12 +111,19 @@ export async function stageRestore(dataDir: string, zipPath: string): Promise<{ 
   const pending = join(dataDir, '.restore-pending')
   await rm(pending, { recursive: true, force: true })
   for (const e of entries) {
-    if (e.name.includes('..') || e.name.startsWith('/') || e.name.endsWith('/')) continue // 防路径穿越
+    // 防路径穿越：.. 片段/绝对路径/尾斜杠/反斜杠（Windows 分隔符）/盘符（C:）一律跳过
+    if (e.name.includes('..') || e.name.startsWith('/') || e.name.endsWith('/') || e.name.includes('\\') || /^[a-zA-Z]:/.test(e.name)) continue
     const dest = join(pending, e.name)
     await mkdir(dirname(dest), { recursive: true })
     writeFileSync(dest, e.data)
   }
   if (!dbInZip) await cp(sidecar, join(pending, 'store.db'))
+  // 魔数预检：坏档（截断/非 db）在动现有库之前就拒——否则 boot/热恢复都会把好库换成坏档再隔离清空；
+  // pending 一并清掉，免得坏档留盘让每次启动都告警
+  if (!isSqliteFile(join(pending, 'store.db'))) {
+    await rm(pending, { recursive: true, force: true }).catch(() => {})
+    throw new Error('备份包里的 store.db 不是有效的 SQLite 数据库——备份已损坏')
+  }
   return { files: entries.length + (dbInZip ? 0 : 1) }
 }
 
@@ -126,6 +134,11 @@ export function applyPendingRestore(dataDir: string, log?: { info: (m: string) =
   try {
     const pdb = join(pending, 'store.db')
     if (existsSync(pdb)) {
+      // 魔数预检：pending 里的坏档不换——现有库原样保留，pending 留盘待人工处置（每次启动告警一次）
+      if (!isSqliteFile(pdb)) {
+        log?.warn('pending store.db failed sqlite check — keeping existing db, pending left for inspection')
+        return false
+      }
       // 连带 WAL/SHM 清掉，避免旧日志混进恢复的库
       for (const ext of ['', '-wal', '-shm']) rmSync(join(dataDir, `store.db${ext}`), { force: true })
       // rename 同分区 O(1) 原子换名——copyFileSync 在 GB 级旁车库上是同步分钟级冻结
