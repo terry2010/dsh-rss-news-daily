@@ -264,6 +264,11 @@
         <p class="settings-help">未选择的分类仍会采集并显示在「全部新闻」，只是不进入每日精选。勾选即刻保存。</p>
         <div id="subTopics" class="settings-topics"></div>
       </div>
+      <div class="settings-subsection">
+        <h4>推荐偏好明细</h4>
+        <p class="settings-help">系统根据反馈逐步调整的推荐倾向明细。</p>
+        <div id="prefsView"></div>
+      </div>
     </section>
 
     <section class="settings-pane" id="sec-model" data-pane="model">
@@ -398,9 +403,17 @@
           </div>
         </div>
       </details>
-      <div class="settings-checks">
-        <label class="setting-check"><input type="checkbox" id="dScoreFetch"> 抓取后自动评分</label>
-        <label class="setting-check"><input type="checkbox" id="dRescore"> 为缺少评分的新闻补评分</label>
+      <div class="settings-subsection">
+        <h4>自动评分</h4>
+        <div class="settings-checks">
+          <label class="setting-check"><input type="checkbox" id="dScoreFetch"> 抓取后自动评分</label>
+          <label class="setting-check"><input type="checkbox" id="dRescore"> 为缺少评分的新闻补评分</label>
+        </div>
+      </div>
+      <div class="settings-subsection">
+        <h4>快报通知</h4>
+        <label class="setting-check"><input type="checkbox" id="notifyDesktop"> 新快报生成时发送桌面通知</label>
+        <p class="settings-help">通知内容为该时段快报摘要。macOS 上点击通知可直接打开快报，其余平台仅展示。默认关闭。</p>
       </div>
       <p class="settings-help">快报类型在「每日精选 → 快报 → 快报列表」里增删改（频率/新闻源/评分门槛/关键字/快报重点各自独立）。</p>
     </section>
@@ -426,13 +439,6 @@
             <label class="f"><input type="checkbox" id="wideDigest"> 每日精选（日报 / 快报 / 专题）</label>
             <span class="f-end"><button id="btnWideReset" title="两处全部恢复默认（开启宽屏）">重置</button></span>
           </div>
-        </div>
-        <div class="settings-subsection">
-          <h4>入口与通知</h4>
-          <label class="setting-check"><input type="checkbox" id="navEntry"> 在左侧工作区导航显示「新闻精选」入口</label>
-          <p class="settings-help">打开后，左栏「插件」下方会出现📰新闻精选入口，点开就是阅读器页面。改动在重启 dsh 后生效。</p>
-          <label class="setting-check"><input type="checkbox" id="notifyDesktop"> 新快报生成时发送桌面通知</label>
-          <p class="settings-help">通知内容为该时段快报摘要。macOS 上点击通知可直接打开快报，其余平台仅展示。默认关闭。</p>
         </div>
     </section>
 
@@ -557,9 +563,9 @@
           <pre id="fetchTestOut" class="hist" hidden></pre>
         </div>
         <div class="settings-subsection">
-          <h4>推荐偏好明细</h4>
-          <p class="settings-help">系统根据反馈逐步调整的推荐倾向明细。</p>
-          <div id="prefsView"></div>
+          <h4>插件入口</h4>
+          <label class="setting-check"><input type="checkbox" id="navEntry"> 在左侧工作区导航显示「新闻精选」入口</label>
+          <p class="settings-help">打开后，左栏「插件」下方会出现📰新闻精选入口，点开就是阅读器页面。改动在重启 dsh 后生效。</p>
         </div>
         <div class="settings-subsection" id="devSection" hidden>
           <h4>开发工具</h4>
