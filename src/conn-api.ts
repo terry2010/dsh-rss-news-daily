@@ -117,6 +117,12 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
   /** legacy 直挂：handler 工厂产出 (req,res) 形态，exact 路由无路径参数的从 query/body 翻译。 */
   const direct = (legacy: LegacyHandler) => (request: Request) => invoke(request, legacy)
 
+  /** POST body JSON 解析：畸形 → 400（裸 JSON.parse 抛进 wrap 兜底会变 500，语义不对） */
+  const tryJson = (body: Buffer): { ok: true; v: Record<string, unknown> } | { ok: false; res: Response } => {
+    try { return { ok: true, v: JSON.parse(body.toString('utf8') || '{}') as Record<string, unknown> } }
+    catch { return { ok: false, res: jsonResponse({ ok: false, error: 'invalid JSON body' }, 400) } }
+  }
+
   // ---- 纯平移：handler 内部自做方法/参数分发 ----
   reg('/items', ['GET'], direct(apiItems(deps)))
   reg('/archive', ['GET'], direct(apiArchive(deps))) // op/year 等全走 query（handler 内 searchParams 解析）
@@ -135,7 +141,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
   reg('/brief-types', ['GET', 'POST'], async (request) => {
     if (request.method === 'GET') return invoke(request, (q, r) => briefTypes(q, r, ''))
     const body = Buffer.from(await request.arrayBuffer())
-    const parsed = JSON.parse(body.toString('utf8') || '{}') as { action?: string; id?: string }
+    const pj = tryJson(body); if (!pj.ok) return pj.res
+    const parsed = pj.v as { action?: string; id?: string }
     const id = encodeURIComponent(String(parsed.id || ''))
     if (parsed.action === 'add') return invoke(request, (q, r) => briefTypes(q, r, ''), { method: 'POST', body })
     if (parsed.action === 'patch') return invoke(request, (q, r) => briefTypes(q, r, id), { method: 'PATCH', body })
@@ -148,7 +155,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
   reg('/sources', ['GET', 'POST'], async (request) => {
     if (request.method === 'GET') return invoke(request, (q, r) => sources(q, r, ''))
     const body = Buffer.from(await request.arrayBuffer())
-    const parsed = JSON.parse(body.toString('utf8') || '{}') as { action?: string; id?: string }
+    const pj = tryJson(body); if (!pj.ok) return pj.res
+    const parsed = pj.v as { action?: string; id?: string }
     const id = encodeURIComponent(String(parsed.id || ''))
     if (parsed.action === 'add') return invoke(request, (q, r) => sources(q, r, ''), { method: 'POST', body })
     if (parsed.action === 'preview') return invoke(request, (q, r) => sources(q, r, 'preview'), { method: 'POST', body })
@@ -168,7 +176,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
       return invoke(request, (q, r) => topics(q, r, id))
     }
     const body = Buffer.from(await request.arrayBuffer())
-    const parsed = JSON.parse(body.toString('utf8') || '{}') as { action?: string; id?: string }
+    const pj = tryJson(body); if (!pj.ok) return pj.res
+    const parsed = pj.v as { action?: string; id?: string }
     const id = String(parsed.id || '')
     if (parsed.action === 'create') return invoke(request, (q, r) => topics(q, r, ''), { method: 'POST', body })
     if (parsed.action === 'preview') return invoke(request, (q, r) => topics(q, r, 'preview'), { method: 'POST', body })
@@ -181,7 +190,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
   // ---- fetch-test/export：写操作改 POST，body 字段翻译回 legacy query 形状 ----
   reg('/fetch-test', ['POST'], async (request) => {
     const reqBody = Buffer.from(await request.arrayBuffer())
-    const parsed = JSON.parse(reqBody.toString('utf8') || '{}') as { url?: string; proxy?: boolean | string }
+    const pj = tryJson(reqBody); if (!pj.ok) return pj.res
+    const parsed = pj.v as { url?: string; proxy?: boolean | string }
     const qs = `url=${encodeURIComponent(String(parsed.url || ''))}&proxy=${parsed.proxy === true || parsed.proxy === '1' || parsed.proxy === 'true' ? '1' : ''}`
     return invoke(request, async (q, r) => {
       const u = new URL(q.url || '/', 'http://x').searchParams
@@ -242,7 +252,7 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
     r.setHeader('content-type', 'application/json; charset=utf-8')
     if (!b?.dir) { r.statusCode = 400; r.end(JSON.stringify({ ok: false, error: '先在设置里填备份文件夹' })); return }
     try {
-      const file = await runBackupZip(dirname(deps.store.path), deps.store as BackupStore, backupDirOf(b.dir), b.keep ?? 7)
+      const file = await runBackupZip(dirname(deps.store.path), deps.store as BackupStore, backupDirOf(b.dir), b.keep ?? 7, deps.log)
       r.statusCode = 200; r.end(JSON.stringify({ ok: true, file }))
     } catch (e) { r.statusCode = 500; r.end(JSON.stringify({ ok: false, error: String((e as Error)?.message || e) })) }
   }))
@@ -494,7 +504,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
   // P7 导出/导入：NDJSON 流式 bundle + .db 快照（写操作统一 POST，kind/scope 由 body 翻回 query 形状）
   reg('/export', ['POST'], async (request) => {
     const reqBody = Buffer.from(await request.arrayBuffer())
-    const parsed = JSON.parse(reqBody.toString('utf8') || '{}') as { kind?: string; scope?: string }
+    const pj = tryJson(reqBody); if (!pj.ok) return pj.res
+    const parsed = pj.v as { kind?: string; scope?: string }
     const qs = `kind=${encodeURIComponent(parsed.kind || 'ndjson')}&scope=${encodeURIComponent(parsed.scope || 'all')}`
     return invoke(request, async (_q, r) => {
       const st = deps.store as { exportNdjson?: (f: string, d: string, s?: string) => Promise<number>; snapshot?: (f: string) => void }

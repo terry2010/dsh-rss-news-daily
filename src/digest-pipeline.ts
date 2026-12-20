@@ -5,7 +5,7 @@
  * 铁律 2：任何一条/一段 LLM 失败只降级该处，日报永远产出。
  */
 
-import { mkdir, writeFile, readFile, readdir, access } from 'node:fs/promises'
+import { mkdir, writeFile, readFile, readdir, access, rename } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import type { DigestDocument, DigestLanguage, FeedItem, LogSink } from './core/types.js'
@@ -88,6 +88,13 @@ export function zhTitleOf(item: FeedItem): string {
   const tl = (item.state?.translation || '').trim()
   const nl = tl.indexOf('\n')
   return item.aiTitle || (tl ? (nl > 0 ? tl.slice(0, nl) : tl).trim() : '') || item.title
+}
+
+/** tmp+rename 原子写：kill/插件重载落在写窗口不留截断日报/快报（22:18 事故实证——topic 侧早已同款） */
+const writeFileAtomic = async (file: string, data: string): Promise<void> => {
+  const tmp = `${file}.tmp`
+  await writeFile(tmp, data, 'utf8')
+  await rename(tmp, file)
 }
 
 /** 日报候选默认时间界（小时）：未配置 candidateHours 时按"近 3 天抓取"收口 */
@@ -378,7 +385,7 @@ export async function appendHourlyBrief(opts: {
       ? `> ⏳ 截至 ${opts.time}，已连续 ${streak} 个时段无 ≥${opts.minScore} 分新条目。`
       : `> ⏳ ${opts.time} 时段无 ≥${opts.minScore} 分新条目，跳过。`
     body = body.replace(/^> ⏳[^\n]*\n?/gm, '').replace(/^\n+/, '')
-    await writeFile(file, head + note + '\n\n' + body, 'utf8')
+    await writeFileAtomic(file, head + note + '\n\n' + body)
     log.info(`hourly brief ${opts.time}: 0 入选，空时段说明（连续 ${streak} 个）`)
     return 0
   }
@@ -462,7 +469,7 @@ export async function appendHourlyBrief(opts: {
   } else {
     body = section + body
   }
-  await writeFile(file, head + body, 'utf8')
+  await writeFileAtomic(file, head + body)
   log.info(`hourlyBrief ${opts.time}: ${scored.length} items -> ${file}`)
   try { opts.onBrief?.(brief, scored.length) } catch { /* 通知等旁路不得影响写盘结果 */ }
   return scored.length
@@ -859,7 +866,7 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
   })
 
   await mkdir(opts.digestsDir, { recursive: true })
-  await writeFile(file, markdown, 'utf8')
+  await writeFileAtomic(file, markdown)
 
   opts.store.markDigested([...picked.map((i) => i.id), ...allScored.filter((i) => i.dupOf).map((i) => i.id)], day)
   opts.store.meta.lastDigestDay = day
@@ -875,7 +882,7 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
   if (i >= 0) index[i] = entry
   else index.push(entry)
   index.sort((a, b) => b.date.localeCompare(a.date))
-  await writeFile(indexFile, JSON.stringify(index.slice(0, 90), null, 2), 'utf8')
+  await writeFileAtomic(indexFile, JSON.stringify(index.slice(0, 90), null, 2))
 
   log.info(`digest ${day}: ${picked.length} items, summary=${sum.source}${note ? ` (${note})` : ''} -> ${file}`)
 

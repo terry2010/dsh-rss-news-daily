@@ -4,7 +4,9 @@ const API = '/api/rss-news-daily'
 // 主题跟随宿主：?theme= 管首屏不闪，postMessage 管之后明暗切换不重载
 const applyTheme = (t) => { if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t }
 applyTheme(new URLSearchParams(location.search).get('theme'))
-window.addEventListener('message', (e) => { if (e.data && e.data.type === 'rnd-theme') applyTheme(e.data.theme) })
+// 消息来源校验：宿主嵌入时 e.source===window.parent（跨源也认 WindowProxy）；同源页面走 e.origin 兜底
+const fromHost = (e) => e.origin === location.origin || e.source === window.parent
+window.addEventListener('message', (e) => { if (fromHost(e) && e.data && e.data.type === 'rnd-theme') applyTheme(e.data.theme) })
 // 宿主跳转指令（通知点击→client.js postMessage）：切到每日精选页并按指定 kind 展示
 // 伴随视图 tab 激活：视图 tab 由 /api/views 异步挂载，重试几拍等它出现
 const activateViewTab = (viewId) => {
@@ -16,6 +18,7 @@ const activateViewTab = (viewId) => {
   }, 300)
 }
 window.addEventListener('message', (e) => {
+  if (!fromHost(e)) return
   const d = e && e.data
   if (!d || d.type !== 'rnd-view') return
   if (typeof d.kind === 'string' && d.kind.startsWith('view:')) { activateViewTab(d.kind.slice(5)); return }
@@ -2809,7 +2812,7 @@ function applyCollapsed(c) {
 }
 // 主题变化转发进各视图 iframe（视图页自己监听 rnd-theme）
 window.addEventListener('message', (e) => {
-  if (!e.data || e.data.type !== 'rnd-theme') return
+  if (!fromHost(e) || !e.data || e.data.type !== 'rnd-theme') return
   for (const f of viewFrames) { try { f.contentWindow?.postMessage(e.data, location.origin) } catch { /* 未加载 */ } }
 })
 // tab 条响应：溢出先把视图收进「更多」（内置四 tab 常驻）；

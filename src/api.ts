@@ -125,6 +125,8 @@ export interface ApiDeps {
   bootMark?: (mark: string) => void
   /** 内置「时段快报」种子参数（svc.listBriefTypes 缺失时的回落——测试挂载可省略） */
   briefDefaults?: { enabled: boolean; minScore: number }
+  /** 备份等旁路的告警出口（超限跳过文件等） */
+  log?: { warn: (m: string) => void }
 }
 
 // === API 端点 ===

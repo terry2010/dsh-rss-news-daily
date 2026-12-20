@@ -302,8 +302,13 @@ export class SqliteStore {
       try { Object.assign(this.metaObj, { [r.key as string]: JSON.parse(r.value as string) }) } catch { /* 坏值跳过 */ }
     }
     // sources 表 → 内存（老 json 的 sources 合并进来）
+    // 逐行 try/catch 同 meta 口径：单行坏 JSON 不再让 load() 整体抛死（meta 行本就有保护，这里补齐）
     const srcRows = this.db.prepare('SELECT data FROM sources').all() as Row[]
-    this.srcList = srcRows.map((r) => JSON.parse(r.data as string) as FeedSource)
+    this.srcList = []
+    for (const r of srcRows) {
+      try { this.srcList.push(JSON.parse(r.data as string) as FeedSource) }
+      catch (e) { this.log.warn(`sources row skipped (corrupt json, id unknown): ${e instanceof Error ? e.message : e}`) }
+    }
     for (const ls of legacySources) if (!this.srcList.find((s) => s.url === ls.url)) this.addSource(ls)
     // 窗口分块异步预热：万级条目库全量 SELECT+JSON.parse+Proxy 是秒级事件循环阻塞，
     // 同步跑会把 mountApi 之后的所有请求按在队列里（表现为"进插件等几秒才出新闻"）。
@@ -956,6 +961,9 @@ export class SqliteStore {
     this.db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`)
   }
 
-  close(): void { try { this.db.close() } catch { /* 幂等 */ } }
+  close(): void {
+    if (this.icTimer) { clearInterval(this.icTimer); this.icTimer = undefined } // 卸载后不再空转 integrity/archive 巡检
+    try { this.db.close() } catch { /* 幂等 */ }
+  }
 }
 // === SECTION 3 END ===

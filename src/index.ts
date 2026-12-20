@@ -552,7 +552,7 @@ export function apply(ctx: Context, config: ConfigType) {
   const runBackup = async (): Promise<string> => {
     const b = prefs.get().backup
     if (!b?.dir) return ''
-    const dest = await runBackupZip(dataDir, store, backupDirOf(b.dir), b.keep ?? 7)
+    const dest = await runBackupZip(dataDir, store, backupDirOf(b.dir), b.keep ?? 7, log)
     ;(store.meta as { lastBackupAt?: string }).lastBackupAt = new Date().toISOString()
     log.info(`backup done: ${dest}`)
     return dest
@@ -1531,6 +1531,7 @@ export function apply(ctx: Context, config: ConfigType) {
     onGesture: () => { uiActive.gestureAt = Date.now() },
     listViews: () => sourceHub?.listViews() ?? [],
     bootMark,
+    log,
   }
   injectConnApi(ctx, apiDeps)
   ctx.inject(['webServer'], (c) => {
@@ -1554,11 +1555,23 @@ export function apply(ctx: Context, config: ConfigType) {
     mountStaticRetry(1)
   })
 
-  // apply 返回值即 cordis 插件 disposer：卸载时停调度、反注册工具。
+  // apply 返回值即 cordis 插件 disposer：卸载时停调度、反注册工具、收尸在飞管线。
+  // 重载风暴里旧实例若不收尸：管线继续抓/调 LLM/写库（孤儿并发写同一 store.db），
+  // sqlite 句柄+内存窗口每次 reload 各漏一份——22:18 批量更新事故的另一半根因。
   return () => {
     disposed = true
+    fetchAbort?.abort() // 三个控制器直接 abort：覆盖不走 taskQ 的直跑路径（retry-fetch 等）
+    digestAbort?.abort()
+    topicAbort?.abort()
+    for (const t of [...taskQ.waitingList(), ...taskQ.runningList()]) {
+      try { taskQ.cancel(t.id) } catch { /* 单个失败不挡其余 */ }
+    }
     for (const d of disposers.splice(0)) {
       try { d() } catch { /* 清理失败不拖垮卸载 */ }
     }
+    // store.close 延迟 2s：给 abort 后的收尾 save()（同步块）留窗口；在飞管线之后访问
+    // 已关库会抛错，由各自 catch/log.warn 收尾——unref 不拖宿主退出
+    const deadStore = store
+    setTimeout(() => { try { deadStore.close() } catch { /* 幂等 */ } }, 2000).unref?.()
   }
 }

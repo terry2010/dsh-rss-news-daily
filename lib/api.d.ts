@@ -114,6 +114,10 @@ export interface ApiDeps {
         enabled: boolean;
         minScore: number;
     };
+    /** 备份等旁路的告警出口（超限跳过文件等） */
+    log?: {
+        warn: (m: string) => void;
+    };
 }
 export declare function apiItems(deps: ApiDeps): (req: Req, res: Res) => Promise<void>;
 /** 年库档案：list 扫同目录 archive-YYYY.db；items 只读按年查询（FTS/LIKE+分页，与热库同字段）。

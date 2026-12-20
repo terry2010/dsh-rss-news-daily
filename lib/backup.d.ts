@@ -11,7 +11,9 @@ export interface BackupStore {
 }
 /** 打包数据目录：小库 → zip 内嵌 store.db；大库 → zip 只装元数据 + 旁车 rss-backup-<stamp>.db。
     按 keep 删最旧（zip 与其旁车一起清）。返回 zip 路径。 */
-export declare function runBackupZip(dataDir: string, store: BackupStore, destDir: string, keep?: number): Promise<string>;
+export declare function runBackupZip(dataDir: string, store: BackupStore, destDir: string, keep?: number, log?: {
+    warn: (m: string) => void;
+}): Promise<string>;
 /** 解 zip 到 <dataDir>/.restore-pending/（整体覆盖留到下次启动前执行）。
     大库备份的 store.db 在旁车同名 .db 文件——一并搬进 pending。 */
 export declare function stageRestore(dataDir: string, zipPath: string): Promise<{

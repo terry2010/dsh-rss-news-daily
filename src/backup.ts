@@ -4,7 +4,7 @@
  */
 
 import { cpSync, existsSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { cp, mkdir, readdir, readFile, rm } from 'node:fs/promises'
+import { cp, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { zipEntries, unzipEntries, type ZipEntry } from './core/zip.js'
@@ -15,6 +15,10 @@ const BACKUP_PREFIX = 'rss-backup-'
 /** 超过此大小的库不再打 zip：readFileSync 整库→内存 zip→deflate 既撞 Buffer 上限（~4GB）
     又是纯同步 CPU+内存双杀。大库改走 WAL checkpoint + 旁车 .db 文件拷贝。 */
 const BACKUP_ZIP_MAX_DB = 512 * 1024 ** 2 // 512MB
+/** digests/companions 逐文件上限：伴随插件 sqlite 无界增长时整读进内存 zip = OOM 崩宿主。
+    超限文件跳过+告警（备份仍产出其余部分），主库自身走 snapshot/旁车路径不受此限。 */
+const BACKUP_FILE_MAX = 64 * 1024 ** 2
+const BACKUP_MEM_TOTAL_MAX = 384 * 1024 ** 2 // walk 阶段条目总内存上限
 
 export interface BackupStore {
   snapshot?: (f: string) => void
@@ -25,7 +29,7 @@ export interface BackupStore {
 
 /** 打包数据目录：小库 → zip 内嵌 store.db；大库 → zip 只装元数据 + 旁车 rss-backup-<stamp>.db。
     按 keep 删最旧（zip 与其旁车一起清）。返回 zip 路径。 */
-export async function runBackupZip(dataDir: string, store: BackupStore, destDir: string, keep = 7): Promise<string> {
+export async function runBackupZip(dataDir: string, store: BackupStore, destDir: string, keep = 7, log?: { warn: (m: string) => void }): Promise<string> {
   await mkdir(destDir, { recursive: true })
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 16)
   const zipPath = join(destDir, `${BACKUP_PREFIX}${stamp}.zip`)
@@ -46,6 +50,17 @@ export async function runBackupZip(dataDir: string, store: BackupStore, destDir:
   const prefsFile = join(dataDir, 'prefs.json')
   if (existsSync(prefsFile)) entries.push({ name: 'prefs.json', data: readFileSync(prefsFile) })
 
+  // walk 阶段条目统一过大小闸：单文件 64MB / 合计 384MB，超限跳过记 skipped
+  let memBytes = 0
+  const skipped: string[] = []
+  const pushEntry = async (name: string, p: string): Promise<void> => {
+    const st = await stat(p).catch(() => null)
+    if (!st?.isFile()) return
+    if (st.size > BACKUP_FILE_MAX || memBytes + st.size > BACKUP_MEM_TOTAL_MAX) { skipped.push(name); return }
+    memBytes += st.size
+    entries.push({ name, data: await readFile(p) })
+  }
+
   // digests 递归打包：顶层日报/时段快报 .md + briefs/（自定义与注册类型快报）+ topics/（专题报告）+ index.json
   const ddir = join(dataDir, 'digests')
   if (existsSync(ddir)) {
@@ -53,7 +68,7 @@ export async function runBackupZip(dataDir: string, store: BackupStore, destDir:
       for (const e of await readdir(dir, { withFileTypes: true })) {
         const p = join(dir, e.name)
         if (e.isDirectory()) await walkMd(p, `${prefix}${e.name}/`)
-        else if (e.isFile()) entries.push({ name: `digests/${prefix}${e.name}`, data: await readFile(p) })
+        else if (e.isFile()) await pushEntry(`digests/${prefix}${e.name}`, p)
       }
     }
     await walkMd(ddir, '')
@@ -67,11 +82,12 @@ export async function runBackupZip(dataDir: string, store: BackupStore, destDir:
       for (const e of await readdir(dir, { withFileTypes: true })) {
         const p = join(dir, e.name)
         if (e.isDirectory()) await walk(p, `${prefix}${e.name}/`)
-        else if (e.isFile()) entries.push({ name: `companions/${prefix}${e.name}`, data: await readFile(p) })
+        else if (e.isFile()) await pushEntry(`companions/${prefix}${e.name}`, p)
       }
     }
     await walk(compDir, '')
   }
+  if (skipped.length) log?.warn(`backup skipped ${skipped.length} file(s) over size cap: ${skipped.slice(0, 5).join(', ')}${skipped.length > 5 ? '…' : ''}`)
 
   writeFileSync(zipPath, zipEntries(entries))
 
