@@ -1400,7 +1400,16 @@ export function apply(ctx: Context, config: ConfigType) {
 
   let disposed = false
   const disposers: Array<() => void> = []
-  void store.load()
+  // store.load 瞬时失败（重载风暴里旧库句柄未释完→SQLITE_BUSY/锁竞争）退避重试；
+  // 只重试 load() 本身——init 体含工具/调度注册，不可重入
+  const loadStore = (attempt: number): Promise<void> => store.load().catch((e) => {
+    if (disposed || attempt >= 3) throw e
+    const msg = e instanceof Error ? e.message : String(e)
+    bootMark(`store.load failed #${attempt}: ${msg}; retry in ${attempt * 2}s`)
+    log.warn(`store load failed (attempt ${attempt}/3): ${msg}; retrying`)
+    return new Promise<void>((r) => setTimeout(r, attempt * 2000)).then(() => loadStore(attempt + 1))
+  })
+  void loadStore(1)
     .then(() => {
       if (disposed) return
       bootMark('store.load resolved')
@@ -1470,7 +1479,7 @@ export function apply(ctx: Context, config: ConfigType) {
       bootMark('tools+scheduler armed')
       log.info('tools registered, scheduler armed')
     })
-    .catch((e) => log.error('store load failed; plugin degraded to inert', e))
+    .catch((e) => { bootMark(`store load failed final: ${e instanceof Error ? e.message : e}`); log.error('store load failed; plugin degraded to inert', e) })
 
   // 可选能力按服务逐项声明：有就用、没有就降级，绝不因缺服务而拒载。
   ctx.inject(['llm'], (c) => {
@@ -1527,12 +1536,22 @@ export function apply(ctx: Context, config: ConfigType) {
   ctx.inject(['webServer'], (c) => {
     bootMark('webServer service injected')
     const ws = (c as unknown as { webServer?: { getOrigin?: () => string } }).webServer
-    if (ws) {
-      wsGetOrigin = typeof ws.getOrigin === 'function' ? () => ws.getOrigin!() : undefined
-      disposers.push(mountStatic(ws as Parameters<typeof mountStatic>[0], apiDeps))
-      bootMark('static reader mounted')
-      log.info('reader mounted at /dsh-rss-news-daily/')
+    if (!ws) { bootMark('webServer service missing: static reader NOT mounted'); return }
+    wsGetOrigin = typeof ws.getOrigin === 'function' ? () => ws.getOrigin!() : undefined
+    // mountStatic 撞 duplicate/服务半成品会同步抛——半注册已由 mountStatic 自回滚，退避重试 3 次
+    const mountStaticRetry = (attempt: number): void => {
+      try {
+        disposers.push(mountStatic(ws as Parameters<typeof mountStatic>[0], apiDeps))
+        bootMark('static reader mounted')
+        log.info('reader mounted at /dsh-rss-news-daily/')
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        bootMark(`static reader mount failed #${attempt}: ${msg}${attempt < 3 ? '; retrying' : ''}`)
+        log.warn(`static reader mount failed (attempt ${attempt}/3): ${msg}`)
+        if (attempt < 3 && !disposed) setTimeout(() => { if (!disposed) mountStaticRetry(attempt + 1) }, attempt * 2000)
+      }
     }
+    mountStaticRetry(1)
   })
 
   // apply 返回值即 cordis 插件 disposer：卸载时停调度、反注册工具。

@@ -465,9 +465,11 @@ const startFetchPoll = () => {
   const b = $('#btnFetch')
   b.textContent = '⟳ 抓取中…'
   let tickN = 0
+  const pg = pollGuard()
   fetchPoll = setInterval(async () => {
     try {
       const p = await api('/fetch-progress')
+      pg.ok()
       if (p.running) {
         const st = p.cancelled ? '停止中' : stageZh(p.stage) || '抓取中'; b.textContent = `⏹ ${st}(${p.done}/${p.total}) 点我取消`; b.disabled = false; markFetchingSrc(p.current)
         if (++tickN % 3 === 0 && !$('#tab-items')?.hidden) { // ~2.4s 静默刷新列表：仅在阅读器页执行（隐藏tab锚点会滚到顶）
@@ -479,7 +481,7 @@ const startFetchPoll = () => {
         }
       }
       else { fetchBtnIdle(); toast(p.cancelled ? '抓取已取消' : '抓取完成'); state.page = 1; state.sort = 'fetched'; $('#sortSel').value = 'fetched'; localStorage.removeItem(POS_KEY); loadItems(); loadStatus(); loadSources() }
-    } catch { /* 进度不可达不阻塞 */ }
+    } catch { if (pg.fail('fetch')) fetchBtnIdle() } // 连续失联：按钮态一起复位（probeFetch 会在插件恢复后重新接管）
   }, 800)
 }
 $('#btnFetch').addEventListener('click', async () => {
@@ -1160,6 +1162,19 @@ const busyDone = (owner) => {
   $('#digestBusy').hidden = true
   if (!state.generating) $('#btnDigestStop').hidden = true
 }
+// 进度轮询失联保护：插件死亡后 catch 静默吞错会让"翻译中"等状态永远定格——连续失败到阈值清忙条+一次性提示；恢复即复位
+const pollGuard = () => {
+  let fails = 0, told = false
+  return {
+    ok() { fails = 0; told = false },
+    fail(owner) {
+      if (++fails < 8) return false
+      busyDone(owner)
+      if (!told) { told = true; toast('与插件连接中断，进度显示可能不是最新') }
+      return true
+    },
+  }
+}
 // ---- 任务队列悬停面板：悬停 busybar 拉 /tasks 全量列表（running+waiting），逐项可取消 ----
 const taskSfx = (n) => n ? ` · +${n} 任务排队` : '' // busybar 尾缀：本任务之外还有任务在等位
 const STAGE_ZH = { fetch: '抓取中', score: '评分中', judge: '过滤中', translate: '翻译中', cluster: '聚类去重中', summaries: '条目摘要中', finishing: '收尾中', candidates: '筛选候选中', chunks: '分块小结中', backfill: '低峰补跑中', brief: '快报生成中' }
@@ -1193,14 +1208,16 @@ let slotWatch = 0
 const startSlotWatch = (doneToast = '快报已生成') => {
   if (slotWatch) return
   let seenRun = false
+  const pg = pollGuard()
   slotWatch = setInterval(async () => {
     try {
       const p = await api('/fetch-progress')
+      pg.ok()
       if (p.running) { seenRun = true; busyShow('fetch', fetchProgText(p)); return } // 无前缀：快报/普通抓取/补跑共享——文案走 stageZh
       if (p.queued) { busyShow('fetch', p.held ? `⌛ 高峰暂停中·出峰自动执行…${taskSfx(p.taskWaiting)}` : `⌛ 任务排队中…${taskSfx(p.taskWaiting)}`); return }
       clearInterval(slotWatch); slotWatch = 0; busyDone('fetch')
       if (seenRun) { toast(doneToast); loadDigest() }
-    } catch { /* 进度不可达不阻塞 */ }
+    } catch { pg.fail('fetch') } // watcher 保活继续轮询——插件恢复后 busyShow 自动接回
   }, 1500)
 }
 let tpWatch = 0 // 专题 watcher 句柄：重入防叠——连点生成/再生成各起一个轮询会重复 toast+loadTopicsView
@@ -1211,9 +1228,11 @@ function startTopicWatch() {
   busyShow('topic', '⏳ 专题生成中…')
   let lastSig = ''
   let seenRun = false // 区分「跑完收尾」与「排队中被取消」——toast 文案不同
+  const pg = pollGuard()
   const dp = tpWatch = setInterval(async () => {
     try {
       const p = await api('/topic-progress')
+      pg.ok()
       const sig = `${p.running}:${p.id}:${(p.queuedIds || []).join(',')}` // 在跑 id + 排队名单变化→刷新视图（queued↔generating 转换、regen 完成都立即可见）
       if (sig !== lastSig) {
         lastSig = sig
@@ -1234,7 +1253,7 @@ function startTopicWatch() {
       busyDone('topic')
       toast(seenRun ? '专题生成已结束' : '专题排队已取消')
       if (state.digestKind === 'topics') loadTopicsView()
-    } catch { /* 进度不可达不阻塞 */ }
+    } catch { pg.fail('topic') }
   }, 1200)
   return dp
 }
@@ -1614,13 +1633,15 @@ const fetchProgText = (p, prefix = '') => {
 // 日报生成进度轮询：手动点击与 iframe 重挂后的状态恢复共用
 function startDigestWatch(reset) {
   let seenRun = false
+  const pg = pollGuard()
   const dp = setInterval(async () => {
     try {
       const p = await api('/digest-progress')
+      pg.ok()
       if (p.running) { seenRun = true; const stage = stageZh(p.stage) === p.stage ? '日报生成中' : stageZh(p.stage); busyShow('digest', `⏳ ${stage}…${p.total ? ` (${p.done}/${p.total})` : ''}${fmtEta(p.etaMs)}${fmtQueue(p.queue)}${taskSfx(p.taskWaiting)}`); return }
       if (p.queued) { busyShow('digest', p.held ? `⌛ 高峰暂停中·出峰自动执行…${taskSfx(p.taskWaiting)}` : `⌛ 日报排队中…${taskSfx(p.taskWaiting)}`); return } // 全局队列等位中（held=高峰挂起）
       clearInterval(dp); busyDone('digest'); reset(); toast(seenRun ? (p.cancelled ? '已按请求停止' : '日报生成完成') : '已取消排队'); loadDigest()
-    } catch { /* 进度不可达不影响生成 */ }
+    } catch { pg.fail('digest') }
   }, 900)
   return dp
 }
@@ -1680,13 +1701,15 @@ $('#btnDigestRun').addEventListener('click', async () => {
       }
       toast('已开始抓取+评分，快报稍后生成')
       let seenRun = false // 没跑过就结束 = 排队中被撤——toast 分文案
+      const pg = pollGuard()
       const poll = setInterval(async () => {
         try {
           const p = await api('/fetch-progress')
+          pg.ok()
           if (p.running) { seenRun = true; busyShow('fetch', fetchProgText(p, '快报生成·')); return }
           if (p.queued) { busyShow('fetch', p.held ? `⌛ 高峰暂停中·出峰自动执行…${taskSfx(p.taskWaiting)}` : `⌛ 快报任务排队中…${taskSfx(p.taskWaiting)}`); return }
           clearInterval(poll); busyDone('fetch'); reset(); toast(seenRun ? (p.cancelled ? '已按请求停止' : '快报已生成') : '已取消排队'); loadDigest()
-        } catch { /* 进度不可达不阻塞 */ }
+        } catch { pg.fail('fetch') }
       }, 1500) // 无超时上限：抓取+评分远超 2min——挂到真正结束才收尾，期间停止键可取消
     } catch (e) { toast(`生成失败: ${e.message}`); reset() }
     return
