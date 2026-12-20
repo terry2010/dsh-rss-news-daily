@@ -26,6 +26,15 @@ test('brief-type: normalize 非法 id 整条丢弃', () => {
   assert.equal(normalizeBriefType(null), undefined)
 })
 
+test('brief-type: name 剥控制符与 [] 防标题/链接结构注入', () => {
+  // name 进 H1(`# name · day`)/H2(`## HH:mm name`) 标题——换行可断行注入结构、[] 会在 mdLite 还原成链接
+  const t = normalizeBriefType({ id: 'bt_x', name: '早[a](https://evil)报\n## 注入\t间' })
+  const n = t.name
+  assert.ok(!/[\[\]\n\t]/.test(n), `name must not contain brackets/newline/tab: ${JSON.stringify(n)}`)
+  assert.equal(n, '早a(https://evil)报 ## 注入 间') // [] 剥掉后 (url) 无括号配对不成链；\n\t 压成空格
+  assert.ok(!n.includes('\n'), 'name must stay single-line')
+})
+
 test('brief-type: normalize poolId/prompt/itemTime/sourceNames 透传与消毒', () => {
   const t = normalizeBriefType({ id: 'bt_2', poolId: 'kx-flash', prompt: '  概括快讯  ', itemTime: true, sourceNames: { a: '甲', b: 1 } })
   assert.equal(t.poolId, 'kx-flash')

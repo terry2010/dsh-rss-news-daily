@@ -303,3 +303,89 @@ test('audit: exportNdjson 覆盖 briefs/ 与缺失目录容忍；importNdjson re
   assert.equal(existsSync(join(dir2, 'x.md')), false, 'no traversal write outside digestsDir')
   assert.equal(readFileSync(join(dir2, 'digests', 'briefs', 'good-name.md'), 'utf8'), 'G')
 })
+
+// ---- 15. markdown 结构注入（四轮审计）：feed/用户可控串不得还原成 [x](url) 链 ----
+// mdLite 无反斜杠转义——escapeLinkText/flatTopic/mdTopic 的职责是"剥掉结构符"，
+// 断言口径：产物里不得出现 `](<敌意url>)` 链接目标形态；敌意 URL 作为纯文本残留可接受。
+
+const EVIL = 'https://evil.example/x'
+const mkMdItem = (id, over = {}) => ({
+  id, title: `T-${id}`, link: `https://ok.example/${id}`, summary: `sum ${id}`, content: '',
+  topic: 'AI', sourceId: 's1', publishedAt: '2026-01-01', fetchedAt: '2026-01-02',
+  hash: `h${id}`, digestedDay: '', score: 5, llmScore: 8, reasons: [], tags: [],
+  state: { read: false, hidden: false, liked: 0 }, ...over,
+})
+
+test('audit-r4: escapeLinkText 剥离结构符而非反斜杠转义', async () => {
+  const { escapeLinkText } = await import('../lib/digest.js')
+  const out = escapeLinkText(`[click](${EVIL}) \`code\` a]b`)
+  assert.ok(!out.includes('[') && !out.includes(']') && !out.includes('`'), `brackets must be stripped: ${out}`)
+  assert.ok(!out.includes('\\'), 'no backslash escapes — mdLite cannot honor them')
+  assert.ok(!out.includes(']('), 'no link syntax survives')
+})
+
+test('audit-r4: renderDigest 敌意 topic/源名/标签/reasons/标题不产生敌意链接', async () => {
+  const { renderDigest } = await import('../lib/digest.js')
+  const md = renderDigest({
+    date: '2026-01-02', language: 'zh', includeItemLinks: true,
+    sourceTitles: new Map([['s1', `[src](${EVIL})`]]),
+    items: [mkMdItem('a', {
+      title: `[click](${EVIL})`, topic: `[t](${EVIL})`,
+      reasons: [`主题偏好([k](${EVIL})×1.5)`], tags: [`[g](${EVIL})`],
+    })],
+    summaryText: '概述',
+    domainSummaries: [{ topic: `[d](${EVIL})`, text: '领域摘要', count: 1 }],
+  })
+  assert.doesNotMatch(md, /\]\(https?:\/\/evil\.example/, 'no markdown link may target the hostile URL')
+  assert.doesNotMatch(md, /\[click\]|\[src\]|\[t\]|\[d\]|\[g\]/, 'bracket structures stripped')
+  // 敌意 URL 只许以"链接文字"残留（点击仍去真实条目 URL），不得出现在链接目标位
+  assert.match(md, /\[click \(https:\/\/evil\.example\/x\)\]\(https:\/\/ok\.example\/a/, 'sanitized title still links to the real item URL')
+})
+
+test('audit-r4: appendHourlyBrief 敌意 topic/源名/标题不产生敌意链接，锚点仍对齐', async () => {
+  const { appendHourlyBrief } = await import('../lib/digest-pipeline.js')
+  const dir = mkdtempSync(join(tmpdir(), 'rnd-audit-md-'))
+  const n = await appendHourlyBrief({
+    items: [mkMdItem('h1', { title: `[快讯](${EVIL})`, topic: `[领域](${EVIL})` })],
+    sourcesById: new Map([['s1', { title: `[源](${EVIL})` }]]),
+    day: '2026-01-02', time: '09:00', minScore: 0, digestsDir: dir,
+    heuristicScores: true, // 无 LLM：走抽取式兜底 brief（同样进 > 引用行渲染）
+  })
+  assert.equal(n, 1)
+  const md = readFileSync(join(dir, '2026-01-02-hourly.md'), 'utf8')
+  assert.doesNotMatch(md, /\]\(https?:\/\/evil\.example/, 'no link may target the hostile URL')
+  assert.doesNotMatch(md, /\[快讯\]|\[领域\]|\[源\]/, 'bracket structures stripped')
+  // 领域速览锚点与 #### 标题同一消毒口径：TOC 链接文字 === H4 文本；锚点 === 文本剥引号类字符
+  // （含空格的锚点 mdLite 不渲染成链——与存量多词 topic 行为一致，属已知外观限制非安全问题）
+  const toc = md.match(/- \*\*\[([^\]]+)\]\(#([^)]+)\)\*\*/)
+  assert.ok(toc, 'TOC entry rendered')
+  assert.ok(md.includes(`#### ${toc[1]}`), `H4 heading must match TOC text: ${toc[1]}`)
+  assert.equal(toc[2], toc[1].replace(/[<>"'`]/g, '').trim(), 'anchor must equal mdLite heading-id rule')
+})
+
+test('audit-r4: renderTopic 敌意关键词/焦点/标题/源名不产生敌意链接', async () => {
+  const { renderTopic } = await import('../lib/topic-pipeline.js')
+  const md = renderTopic({
+    title: `[专题](${EVIL})`, keywords: [`[kw](${EVIL})`], focus: `[f](${EVIL})`,
+    from: '', to: '', hitCount: 1, dedupCount: 0, itemCount: 1,
+    usedItems: [], items: [mkMdItem('t1', { topic: `[tp](${EVIL})` })],
+    sourcesById: new Map([['s1', { title: `[源](${EVIL})` }]]),
+    body: '## 概述\n\n正文', createdAt: '2026-01-02T09:00:00', durationMs: 1000, degraded: true,
+  })
+  assert.doesNotMatch(md, /\]\(https?:\/\/evil\.example/, 'no link may target the hostile URL')
+  assert.doesNotMatch(md, /\[专题\]|\[kw\]|\[f\]|\[tp\]|\[源\]/, 'bracket structures stripped')
+})
+
+test('audit-r4: queryItems FTS q 含引号/FTS 语法不炸不注入', async () => {
+  const { SqliteStore } = await import('../lib/core/sqlite-store.js')
+  const dir = mkdtempSync(join(tmpdir(), 'rnd-audit-fts-'))
+  const st = new SqliteStore({ path: join(dir, 'store.db') })
+  await st.load()
+  st.addItems([mkMdItem('f1', { title: 'hello world news', summary: 'ai research' })])
+  for (const q of ['a"b', '"""', 'title:x', 'NEAR(a b)', 'hello"world', '"']) {
+    const r = st.queryItems({ q, pageSize: 5 }) // 不抛错即过——引号 doubling 已保证短语字面化
+    assert.ok(Array.isArray(r.items))
+  }
+  const hit = st.queryItems({ q: 'hello', pageSize: 5 })
+  assert.equal(hit.items.length, 1, 'plain term still matches via FTS')
+})

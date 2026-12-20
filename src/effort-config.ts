@@ -275,7 +275,12 @@ export function patchCordisModelText(text: string, provider: string, model: stri
       if (itemRe.test(l)) return { exists: true }
     }
   }
-  const scalar = (s: string): string => (/^[\w./:+-]+$/.test(s) ? s : `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`)
+  // 控制符（含换行）先压成空格：模型名来自 API 入参，裸换行会把 patch.yml 行结构拧断、
+  // 注入额外 YAML 行——引号只管住同一行内的内容
+  const scalar = (s: string): string => {
+    const clean = s.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').trim()
+    return /^[\w./:+-]+$/.test(clean) ? clean : `"${clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+  }
   const itemPad = ' '.repeat(itemIndent)
   const fieldPad = ' '.repeat(itemIndent + 2)
   lines.splice(listEnd, 0,

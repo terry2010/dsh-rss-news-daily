@@ -250,6 +250,18 @@ test('patchCordisModelText: 非常规模型 id 加引号防 YAML 歧义', async 
   assert.equal(r2.exists, true)
 })
 
+test('patchCordisModelText: 模型名含换行/控制符先压平——注入不进 patch.yml 行结构', async () => {
+  const { patchCordisModelText } = await import('../lib/effort-config.js')
+  // 模型名来自 API 入参：裸 \n 会把 patch.yml 行结构拧断、注入额外 YAML 行/列表项
+  const r = patchCordisModelText(YAML_BASE, 'omlx', 'm\ninjected: yes\n- id: fake')
+  assert.ok(r.text, `expected text, got ${JSON.stringify(r)}`)
+  const lines = r.text.split('\n')
+  assert.ok(!lines.some((l) => /^\s*injected:/.test(l)), 'injected key must not become a YAML line')
+  assert.ok(!lines.some((l) => /^\s*- id: fake\s*$/.test(l)), 'injected item must stay inside quoted scalar')
+  assert.match(r.text, /- id: "m injected: yes - id: fake"/)
+  assert.match(r.text, / {12}name: "m injected: yes - id: fake"/)
+})
+
 test('declareModelEntry: 端到端写到含目标 provider 的候选文件', async () => {
   const { declareModelEntry } = await import('../lib/effort-config.js')
   const home = mkdtempSync(join(tmpdir(), 'declare-model-'))

@@ -83,9 +83,15 @@ export function normalizeBriefType(v: unknown): BriefType | undefined {
   const r = (typeof v === 'object' && v !== null ? v : {}) as Record<string, unknown>
   const id = typeof r.id === 'string' && ID_RE.test(r.id) ? r.id : ''
   if (!id) return undefined
+  // name 进 H1(`# name · day`)/H2(`## HH:mm name`) 标题与节标记——控制符换行可注入标题结构，
+  // [] 会在 mdLite 标题里还原成链接（无反斜杠转义），统一剥掉
+  const name = (typeof r.name === 'string' ? r.name : '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/[[\]]/g, '')
+    .replace(/\s+/g, ' ').trim().slice(0, 60)
   return {
     id,
-    name: (typeof r.name === 'string' && r.name.trim() ? r.name.trim() : '快报').slice(0, 60),
+    name: name || '快报',
     enabled: r.enabled !== false,
     ...(r.builtin === true ? { builtin: true } : {}),
     schedule: normalizeSchedule(r.schedule),
