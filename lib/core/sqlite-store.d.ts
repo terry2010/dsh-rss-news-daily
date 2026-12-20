@@ -155,9 +155,9 @@ export declare class SqliteStore {
         是分钟级冻结+巨型 WAL（计数器/FTS 触发器逐行触发）。源删除=用户明确不要了，不归档。 */
     removeItemsBySource(sourceId: string): Promise<number>;
     removeSource(id: string): Promise<boolean>;
-    /** 写事务统一 SAVEPOINT 而非 BEGIN：importNdjson 的 for-await 事务可跨事件循环拍悬空——
-        期间裸 BEGIN 撞 "within a transaction"，catch 的 ROLLBACK 更会把导入事务整体误杀（audit-r5）。
-        SAVEPOINT 嵌套时 ROLLBACK TO 只退本写者改动、顶层时自成隐式事务——与 seedCounters 同款取舍。 */
+    /** 写事务统一 SAVEPOINT 而非 BEGIN：SAVEPOINT 可嵌进任何外层事务（只退本写者改动），
+        顶层时自成隐式事务——裸 BEGIN 在外层事务悬空期间会撞 within-a-transaction、
+        catch 的 ROLLBACK 还会误杀外层（audit-r5 教训）。与 seedCounters 同款取舍。 */
     private beginWrite;
     private endWrite;
     private abortWrite;

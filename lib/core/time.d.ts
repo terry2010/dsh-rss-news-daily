@@ -36,6 +36,10 @@ export declare function nextZonedOccurrence(time: string, timezone: string | und
  * @throws {RangeError} malformed clock string.
  */
 export declare function zonedDayOccurrence(time: string, timezone: string | undefined, now: Date): Date;
+/** 严格日键校验：格式 + 真实日历日。'2025-13-45' 这类形合法值 Date.parse 出 NaN
+    （进 zonedDayBounds 抛 RangeError），'2025-02-30' 被静默归一到 3 月 2 日——
+    两类都必须在进 zonedDayBounds/文件路径前拦下（audit-r6）。 */
+export declare function isValidDayKey(day: string): boolean;
 /** 本地日历日 → UTC 时刻范围（含 DST 二次修正）。fetchedAt 存 UTC ISO，day 过滤要按此窗口比。 */
 export declare function zonedDayBounds(day: string, timezone?: string): {
     after: string;

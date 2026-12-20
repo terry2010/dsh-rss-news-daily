@@ -370,3 +370,17 @@ test('sql: 损坏 db 隔离重建', async () => {
   assert.equal(st.count(), 0)
 })
 // === PART 3 END ===
+
+test('time: isValidDayKey 拦形合法非真实日（audit-r6 回归）', async () => {
+  const { isValidDayKey } = await import('../lib/core/time.js')
+  assert.equal(isValidDayKey('2026-12-21'), true)
+  assert.equal(isValidDayKey('2026-02-28'), true)
+  assert.equal(isValidDayKey('2024-02-29'), true)  // 闰年合法
+  assert.equal(isValidDayKey('2026-02-29'), false) // 平年 2/29 不存在
+  assert.equal(isValidDayKey('2026-13-45'), false) // 月份越界 → Date.parse NaN
+  assert.equal(isValidDayKey('2026-02-30'), false) // V8 静默归一到 3/2——必须拦
+  assert.equal(isValidDayKey('2026-00-10'), false)
+  assert.equal(isValidDayKey('2026-01-00'), false)
+  assert.equal(isValidDayKey('garbage'), false)
+  assert.equal(isValidDayKey('2026-1-1'), false)   // 非补零形状也拒
+})

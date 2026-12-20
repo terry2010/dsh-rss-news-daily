@@ -155,6 +155,36 @@ const itemToRow = (i: FeedItem): (string | number | null)[] => [
   JSON.stringify(i.state ?? {}),
 ]
 
+/** NDJSON 导入条目消毒：分享文件是不可信输入——id/字符串列/数值列/JSON 列全部按
+    FeedItem 形状归一，畸形字段落默认而不是带毒入库（下游 .slice/.map/比较全崩，audit-r6）。
+    无 id 直接丢：条目无法寻址也无法删除。时间戳列兼容数字纪元（手写导出常见形态）。 */
+const coerceItemData = (v: unknown): FeedItem | undefined => {
+  if (typeof v !== 'object' || v === null) return undefined
+  const o = v as Record<string, unknown>
+  const str = (x: unknown): string => (typeof x === 'string' ? x : '')
+  const num = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null)
+  const ts = (x: unknown): string =>
+    typeof x === 'string' ? x : (typeof x === 'number' && Number.isFinite(x) ? new Date(x).toISOString() : '')
+  const strArr = (x: unknown): string[] | undefined =>
+    Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : undefined
+  const st = typeof o.state === 'object' && o.state !== null ? o.state as Record<string, unknown> : {}
+  const id = str(o.id)
+  if (!id) return undefined
+  return {
+    id, hash: str(o.hash), sourceId: str(o.sourceId), topic: str(o.topic),
+    title: str(o.title), link: str(o.link), summary: str(o.summary), content: str(o.content),
+    publishedAt: ts(o.publishedAt), fetchedAt: ts(o.fetchedAt), digestedDay: str(o.digestedDay),
+    score: num(o.score) ?? 0, llmScore: num(o.llmScore) ?? undefined,
+    llmReason: typeof o.llmReason === 'string' ? o.llmReason : undefined,
+    aiTitle: typeof o.aiTitle === 'string' ? o.aiTitle : undefined,
+    aiSummary: typeof o.aiSummary === 'string' ? o.aiSummary : undefined,
+    dupOf: typeof o.dupOf === 'string' ? o.dupOf : undefined,
+    dupCount: num(o.dupCount) ?? undefined, hotCycles: num(o.hotCycles) ?? undefined,
+    tags: strArr(o.tags), reasons: strArr(o.reasons) ?? [],
+    state: { read: st.read === true, hidden: st.hidden === true, liked: st.liked === 1 || st.liked === -1 ? st.liked : 0 },
+  } as FeedItem
+}
+
 export interface SqliteStoreOptions {
   path: string            // .db 路径
   /** 数量上限：数字或实时读取函数（偏好覆盖走后者，改设置即生效） */
@@ -236,7 +266,7 @@ export class SqliteStore {
   private lastArchiveMaintAt = 0
   private dirtyItems = new Map<string, FeedItem>() // 自上次 save 以来被改过的条目（窗口 Proxy 脏标记）
   private proxyCache = new WeakMap<object, object>()
-  private importChain: Promise<unknown> = Promise.resolve() // NDJSON 导入串行链——并发导入的第二个 BEGIN 撞 within-a-transaction，其 catch ROLLBACK 还会误杀首个导入事务
+  private importChain: Promise<unknown> = Promise.resolve() // NDJSON 导入串行链——并发导入的 flush BEGIN 会撞 within-a-transaction
 
   /** 条目脏检测：窗口对象套 Proxy，任意层级写入（含 state.* 嵌套）都把根条目记入 dirtyItems——
       save() 只回写脏行。全窗口重写在万级条目库上是秒级事件循环阻塞（API 全卡）。 */
@@ -635,9 +665,9 @@ export class SqliteStore {
     this.srcList.splice(i, 1); return true
   }
 
-  /** 写事务统一 SAVEPOINT 而非 BEGIN：importNdjson 的 for-await 事务可跨事件循环拍悬空——
-      期间裸 BEGIN 撞 "within a transaction"，catch 的 ROLLBACK 更会把导入事务整体误杀（audit-r5）。
-      SAVEPOINT 嵌套时 ROLLBACK TO 只退本写者改动、顶层时自成隐式事务——与 seedCounters 同款取舍。 */
+  /** 写事务统一 SAVEPOINT 而非 BEGIN：SAVEPOINT 可嵌进任何外层事务（只退本写者改动），
+      顶层时自成隐式事务——裸 BEGIN 在外层事务悬空期间会撞 within-a-transaction、
+      catch 的 ROLLBACK 还会误杀外层（audit-r5 教训）。与 seedCounters 同款取舍。 */
   private beginWrite(): void { this.db.exec('SAVEPOINT wtxn') }
   private endWrite(): void { this.db.exec('RELEASE wtxn') }
   private abortWrite(): void {
@@ -956,8 +986,8 @@ export class SqliteStore {
   /** NDJSON 导入：逐行 parse+merge 幂等。坏行跳过不炸全档（他人分享的文件可能混入
       手改行/截断行——单行 JSON.parse 或 bind 失败只丢该行，事务继续）。 */
   async importNdjson(file: string, digestsDir: string): Promise<{ items: number; sources: number; digests: number; skipped: number }> {
-    // 串行链：导入事务跨 for-await 让出——并发第二个导入的 BEGIN 撞 within-a-transaction，
-    // 其 catch ROLLBACK 还会把首个导入事务整体误杀（audit-r5）
+    // 串行链：导入含多段 BEGIN/COMMIT 批事务——并发第二个导入的 flush BEGIN 撞
+    // within-a-transaction 直接整批失败；串行化让两个导入各自完整跑完
     const prev = this.importChain
     let release!: () => void
     this.importChain = new Promise<void>((r) => { release = r })
@@ -974,8 +1004,24 @@ export class SqliteStore {
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     const counts = { items: 0, sources: 0, digests: 0, skipped: 0 }
     const { writeFileSync, existsSync: ex } = await import('node:fs')
-    this.db.exec('BEGIN')
-    let inTxn = 0 // 分批提交：巨型导入单事务会让 WAL 涨到导入体量；批次断点幂等可重导
+    // 事务只裹同步插入爆发：for-await 逐行让出期间保持自动提交——
+    // 若 BEGIN 横跨让出，并发写（删源/改条目/save）会静默并入导入事务，
+    // 导入失败 ROLLBACK 连带误杀这些写入（audit-r5 的残留面，audit-r6 收口）。
+    // 分批提交语义不变（批次断点幂等可重导），只是批边界对齐"无让出窗口"。
+    const BATCH = 2000
+    let batch: (string | number | null)[][] = []
+    const flush = (): void => {
+      if (!batch.length) return
+      this.db.exec('BEGIN')
+      try {
+        for (const r of batch) {
+          try { if (ins.run(...r).changes > 0) counts.items++ }
+          catch { counts.skipped++ } // 单行 bind 失败只丢该行（同逐行 try/catch 口径）
+        }
+        this.db.exec('COMMIT')
+      } catch (e) { this.db.exec('ROLLBACK'); throw e }
+      batch = []
+    }
     try {
       for await (const line of rl) {
         if (!line.trim()) continue
@@ -983,10 +1029,18 @@ export class SqliteStore {
         try { o = JSON.parse(line) as typeof o } catch { counts.skipped++; continue }
         try {
           if (o.type === 'item' && o.data) {
-            if (ins.run(...itemToRow(o.data as FeedItem) as (string | number | null)[]).changes > 0) counts.items++
-            if (++inTxn >= 10_000) { this.db.exec('COMMIT'); this.db.exec('BEGIN'); inTxn = 0 }
+            const it = coerceItemData(o.data)
+            if (it) batch.push(itemToRow(it) as (string | number | null)[])
+            else counts.skipped++
           }
-          else if (o.type === 'source' && o.data) { const src = o.data as FeedSource; if (!this.srcList.find((x) => x.url === src.url)) { this.addSource(src); counts.sources++ } }
+          // 源同样不可信：url 必须 http(s) 字符串——javascript:/file:/缺 url 的源
+          // 进来只会在每轮抓取空转报错，还可能撞内置目录造成混乱（audit-r6）
+          else if (o.type === 'source' && o.data) {
+            const src = o.data as FeedSource
+            const urlOk = typeof src?.url === 'string' && /^https?:\/\//i.test(src.url)
+            if (urlOk && !this.srcList.find((x) => x.url === src.url)) { this.addSource(src); counts.sources++ }
+            else if (!urlOk) counts.skipped++ // url 已存在属幂等重导，不算 skipped
+          }
           else if (o.type === 'digest' && o.data !== undefined) {
             // rel 优先（新格式含 briefs/ 前缀）；day+kind 是旧导出格式的兼容推导。
             // 两条路都过白名单——导入文件可能是他人分享的，穿越文件名不许落盘（audit P2 同款）
@@ -999,10 +1053,15 @@ export class SqliteStore {
               if (!ex(f)) { writeFileSync(f, typeof o.data === 'string' ? o.data : JSON.stringify(o.data)); counts.digests++ }
             }
           } else counts.skipped++
-        } catch { counts.skipped++ } // 单行 bind/写盘失败只丢该行
+        } catch { counts.skipped++ } // 单行解析/入队失败只丢该行
+        // flush 必须在逐行 try 之外：BEGIN/COMMIT 失败是库级错误，要中止整个导入而非吞成 skipped
+        if (batch.length >= BATCH) flush()
       }
-      this.db.exec('COMMIT')
-    } catch (e) { this.db.exec('ROLLBACK'); throw e }
+      flush()
+    } catch (e) {
+      try { this.db.exec('ROLLBACK') } catch { /* 无事务即幂等 */ }
+      throw e
+    }
     this.refreshWindow()
     return counts
   }

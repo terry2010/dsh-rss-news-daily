@@ -11,12 +11,11 @@ import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
-import { zonedDayBounds } from './core/time.js'
+import { zonedDayBounds, isValidDayKey, zonedDayKey } from './core/time.js'
 
 import type { StoreLike } from './core/store.js'
 import type { PrefsStore } from './core/prefs.js'
 import type { NewsService } from './tools.js'
-import { zonedDayKey } from './core/time.js'
 import { learnFromFeedback, unlearnFromFeedback } from './core/tune.js'
 import { normalizeTopicParams, listTopics, deleteTopic, exportTopic, topicsDirOf, type TopicParams } from './topic-pipeline.js'
 import { briefFileFor, briefScheduleText, briefsDirOf, mergeBriefMarkdown, newBriefTypeId, normalizeBriefType, normalizeBriefTypes, resolveBriefTypes } from './brief-types.js'
@@ -144,6 +143,9 @@ export function apiItems(deps: ApiDeps) {
   return async (req: Req, res: Res) => {
     const u = new URL(req.url || '', 'http://x')
     const day = u.searchParams.get('day') || ''
+    // 形合法但非真实日历日（2025-13-45/2025-02-30）会让 zonedDayBounds 抛 RangeError、
+    // 也会让 day 过滤静默失效返回全量——入口直接 400（audit-r6）
+    if (day && !isValidDayKey(day)) return sendJson(res, 400, { ok: false, error: 'day 必须是有效的 YYYY-MM-DD 日期' })
     const category = u.searchParams.get('category') || ''
     const source = u.searchParams.get('source') || ''
     const q = (u.searchParams.get('q') || '').toLowerCase()
@@ -151,12 +153,12 @@ export function apiItems(deps: ApiDeps) {
     const before = u.searchParams.get('before') || '' // ISO 上界（含）
     const unread = u.searchParams.get('unread') === '1'
     const page = Math.max(1, Number(u.searchParams.get('page')) || 1)
-    const dayStart = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(`${day}T00:00:00`).getTime() : 0
+    const dayStart = day ? new Date(`${day}T00:00:00`).getTime() : 0 // day 已过 isValidDayKey——形合法且真实日历日
     const dayEnd = dayStart ? dayStart + 86400e3 : 0
     const sortKey = u.searchParams.get('sort') === 'fetched' ? 'fetched' : 'published'
     const qi = (deps.store as { queryItems?: (o: { day?: string; category?: string; source?: string; unread?: boolean; q?: string; sort?: string; page?: number; pageSize?: number; skipTotal?: boolean }) => { total: number; totalPending?: boolean; items: typeof deps.store.items } }).queryItems
     if (qi) { // SQLite 后端:filter/sort/FTS/分页全下推——先判再走，不碰内存窗口（冷启动时触碰会惰性引爆全量加载）
-      const b = DAY_RE.test(day) ? zonedDayBounds(day, deps.timezone || undefined) : undefined // day 未过白名单时 zonedDayBounds(NaN) 会抛 RangeError
+      const b = day ? zonedDayBounds(day, deps.timezone || undefined) : undefined // day 入口已 isValidDayKey——不再可能 NaN
       const t0 = Date.now()
       const r = qi.call(deps.store, { day: day || undefined, fetchedAfter: after || b?.after, fetchedBefore: before || b?.before, category: category || undefined, source: source || undefined, unread, q: q || undefined, sort: sortKey, page, pageSize: deps.readerPageSize, skipTotal: true }) // skipTotal 只在预热期生效：冷启动先回页数据，COUNT 留到窗口就绪后
       if (itemsMarked++ === 0) deps.bootMark?.(`first /api/items handler: ${Date.now() - t0}ms total=${r.total}`)

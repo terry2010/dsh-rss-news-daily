@@ -302,3 +302,32 @@ test('sql: 并发 NDJSON 导入串行化不互杀事务（audit-r5）', async ()
   assert.equal(c1.items + c2.items, 2) // 一个导 2、另一个幂等 0
   assert.equal(st.count(), 2)
 })
+
+test('sql: NDJSON 导入消毒畸形条目/拒非 http(s) 源（audit-r6 回归）', async () => {
+  const { st, dir } = await mk()
+  const lines = [
+    // 畸形条目：数字标题/字符串 tags/标量 state/数字时间戳/对象 sourceId——全部归一不炸下游
+    { type: 'item', data: { id: 'bad1', title: 123, link: null, tags: 'oops', reasons: {}, state: 'x', fetchedAt: 1700000000000, score: 'high', sourceId: { evil: 1 }, publishedAt: 1700000000000 } },
+    // 无 id 条目无法寻址——丢弃计 skipped
+    { type: 'item', data: { title: 'no id' } },
+    // 非 http(s) 源拒收；正常源收
+    { type: 'source', data: { id: 'sx', url: 'javascript:alert(1)', title: 'evil' } },
+    { type: 'source', data: { id: 's-ok', url: 'https://example.com/feed.xml', title: 'ok' } },
+  ]
+  const f = join(dir, 'dirty.ndjson')
+  writeFileSync(f, lines.map((o) => JSON.stringify(o)).join('\n') + '\n')
+  const c = await st.importNdjson(f, join(dir, 'digests'))
+  assert.equal(c.items, 1)   // bad1 消毒后入库
+  assert.equal(c.sources, 1) // 仅 http(s) 源
+  assert.equal(c.skipped, 2) // 无 id 条目 + javascript: 源
+  const r = st.queryItems({})
+  const it = r.items.find((i) => i.id === 'bad1')
+  assert.ok(it, 'coerced item must be stored')
+  assert.equal(it.title, '')          // 数字标题 → ''
+  assert.equal(typeof it.fetchedAt, 'string')
+  assert.ok(it.fetchedAt.includes('T'), 'epoch ms → ISO')
+  assert.equal(it.score, 0)           // 'high' → 0
+  assert.deepEqual(it.state, { read: false, hidden: false, liked: 0 })
+  assert.ok(Array.isArray(it.tags) || it.tags === undefined)
+  assert.ok(!st.sources.some((s) => s.url.startsWith('javascript:')), 'non-http source must not be stored')
+})

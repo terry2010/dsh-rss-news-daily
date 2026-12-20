@@ -7,7 +7,7 @@
  * summarizer degrades to its extractive fallback.
  */
 
-import { appendFile, mkdir } from 'node:fs/promises'
+import { appendFile, mkdir, rename } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { LlmRuntime, ReasoningEffortId, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -59,11 +59,20 @@ export interface CollectDiag { reasoningChars: number; tail: string; genMs?: num
 
 let rawUsageLogged = false // 一次性探针标记
 
-/** LLM 诊断日志文件（ctx.logger 不落盘——模型死循环排查需要可查的文本证据）。 */
+/** LLM 诊断日志文件（ctx.logger 不落盘——模型死循环排查需要可查的文本证据）。
+    单文件 append 一年 ~300MB+——超 8MB 轮转留一代 .1（audit-r6）。 */
 let diagFile: string | undefined
-export function setLlmDiagFile(path: string): void { diagFile = path }
+let diagBytes = 0
+const DIAG_MAX_BYTES = 8 * 1024 * 1024
+export function setLlmDiagFile(path: string): void { diagFile = path; diagBytes = 0 }
 function diagLog(line: string): void {
   if (!diagFile) return
+  diagBytes += line.length + 40
+  if (diagBytes > DIAG_MAX_BYTES) {
+    diagBytes = 0
+    const f = diagFile
+    void rename(f, `${f}.1`).catch(() => {}) // 首跑无文件/并发轮转——尽力而为
+  }
   void appendFile(diagFile, `${localIso(new Date())} ${line}\n`).catch(() => {})
 }
 
