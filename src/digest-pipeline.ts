@@ -237,6 +237,7 @@ async function scoreChunk(
         + ' 只输出 JSON 数组 [{"i":序号,"s":分数,"r":"10字内理由","t":["标签"]}]，不要解释。',
       prompt: chunk.map((it, idx) => `${idx + 1}. [${it.topic || '综合'}] ${it.title}`).join('\n'),
       maxTokens: opts.llmMaxTokens,
+      reasoningEffort: 'off', // 评分禁用推理——机械 JSON 任务，推理 token 曾占输出大头
       purpose: 'score',
       signal: opts.signal,
       timeoutMs: opts.llmTimeoutMs,
