@@ -30,6 +30,7 @@ export interface Req {
   url?: string
   headers?: Record<string, string | string[] | undefined>
   on(ev: string, cb: (c?: unknown) => void): void
+  destroy?(): void // 可选：conn-api 的 legacyReq shim 无此方法，readBody 里 try/catch 兜底
 }
 export interface Res {
   statusCode: number
@@ -51,10 +52,17 @@ export function readBody(req: Req, limit = 1024 * 1024): Promise<unknown> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
     let size = 0
+    let tooLarge = false
     req.on('data', (c: unknown) => {
+      if (tooLarge) return // 超限后 reject 已结算——继续收 chunk 会把整个 body 攒进内存（DoS）
       const buf = c as Buffer
       size += buf.length
-      if (size > limit) { reject(new Error('body too large')); return }
+      if (size > limit) {
+        tooLarge = true
+        reject(new Error('body too large'))
+        try { req.destroy?.() } catch { /* 套接字可能已关 */ }
+        return
+      }
       chunks.push(buf)
     })
     req.on('end', () => {
@@ -148,7 +156,7 @@ export function apiItems(deps: ApiDeps) {
     const sortKey = u.searchParams.get('sort') === 'fetched' ? 'fetched' : 'published'
     const qi = (deps.store as { queryItems?: (o: { day?: string; category?: string; source?: string; unread?: boolean; q?: string; sort?: string; page?: number; pageSize?: number; skipTotal?: boolean }) => { total: number; totalPending?: boolean; items: typeof deps.store.items } }).queryItems
     if (qi) { // SQLite 后端:filter/sort/FTS/分页全下推——先判再走，不碰内存窗口（冷启动时触碰会惰性引爆全量加载）
-      const b = day ? zonedDayBounds(day, deps.timezone || undefined) : undefined
+      const b = DAY_RE.test(day) ? zonedDayBounds(day, deps.timezone || undefined) : undefined // day 未过白名单时 zonedDayBounds(NaN) 会抛 RangeError
       const t0 = Date.now()
       const r = qi.call(deps.store, { day: day || undefined, fetchedAfter: after || b?.after, fetchedBefore: before || b?.before, category: category || undefined, source: source || undefined, unread, q: q || undefined, sort: sortKey, page, pageSize: deps.readerPageSize, skipTotal: true }) // skipTotal 只在预热期生效：冷启动先回页数据，COUNT 留到窗口就绪后
       if (itemsMarked++ === 0) deps.bootMark?.(`first /api/items handler: ${Date.now() - t0}ms total=${r.total}`)

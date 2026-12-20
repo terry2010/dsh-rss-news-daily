@@ -192,11 +192,13 @@ export declare class SqliteStore {
     }): Promise<FeedItem[]>;
     /** NDJSON 流式导出：meta头 + items + sources + digests */
     exportNdjson(file: string, digestsDir: string, scope?: 'all' | 'items' | 'digests'): Promise<number>;
-    /** NDJSON 导入：逐行 parse+merge 幂等 */
+    /** NDJSON 导入：逐行 parse+merge 幂等。坏行跳过不炸全档（他人分享的文件可能混入
+        手改行/截断行——单行 JSON.parse 或 bind 失败只丢该行，事务继续）。 */
     importNdjson(file: string, digestsDir: string): Promise<{
         items: number;
         sources: number;
         digests: number;
+        skipped: number;
     }>;
     /** 库文件字节数——备份/完整性检查的大小门控依据 */
     dbFileSize(): number;

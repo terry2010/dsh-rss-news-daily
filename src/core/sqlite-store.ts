@@ -933,37 +933,41 @@ export class SqliteStore {
     return n
   }
 
-  /** NDJSON 导入：逐行 parse+merge 幂等 */
-  async importNdjson(file: string, digestsDir: string): Promise<{ items: number; sources: number; digests: number }> {
+  /** NDJSON 导入：逐行 parse+merge 幂等。坏行跳过不炸全档（他人分享的文件可能混入
+      手改行/截断行——单行 JSON.parse 或 bind 失败只丢该行，事务继续）。 */
+  async importNdjson(file: string, digestsDir: string): Promise<{ items: number; sources: number; digests: number; skipped: number }> {
     const rl = createInterface({ input: createReadStream(file), crlfDelay: Infinity })
     const ins = this.db.prepare(`INSERT OR IGNORE INTO items
       (id,hash,sourceId,topic,title,link,summary,content,publishedAt,fetchedAt,digestedDay,score,llmScore,llmReason,aiTitle,aiSummary,dupOf,dupCount,hotCycles,tags,reasons,state)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-    const counts = { items: 0, sources: 0, digests: 0 }
+    const counts = { items: 0, sources: 0, digests: 0, skipped: 0 }
     const { writeFileSync, existsSync: ex } = await import('node:fs')
     this.db.exec('BEGIN')
     let inTxn = 0 // 分批提交：巨型导入单事务会让 WAL 涨到导入体量；批次断点幂等可重导
     try {
       for await (const line of rl) {
         if (!line.trim()) continue
-        const o = JSON.parse(line) as { type: string; day?: string; kind?: string; rel?: string; data: unknown }
-        if (o.type === 'item') {
-          if (ins.run(...itemToRow(o.data as FeedItem) as (string | number | null)[]).changes > 0) counts.items++
-          if (++inTxn >= 10_000) { this.db.exec('COMMIT'); this.db.exec('BEGIN'); inTxn = 0 }
-        }
-        else if (o.type === 'source') { const src = o.data as FeedSource; if (!this.srcList.find((x) => x.url === src.url)) { this.addSource(src); counts.sources++ } }
-        else if (o.type === 'digest') {
-          // rel 优先（新格式含 briefs/ 前缀）；day+kind 是旧导出格式的兼容推导。
-          // 两条路都过白名单——导入文件可能是他人分享的，穿越文件名不许落盘（audit P2 同款）
-          const rel = typeof o.rel === 'string' && DIGEST_REL_RE.test(o.rel) ? o.rel
-            : (typeof o.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.day)
-              ? `${o.day}${o.kind === 'hourly' ? '-hourly' : '-rss-briefing'}.md` : undefined)
-          if (rel) {
-            const f = join(digestsDir, rel)
-            mkdirSync(dirname(f), { recursive: true })
-            if (!ex(f)) { writeFileSync(f, o.data as string); counts.digests++ }
+        let o: { type?: string; day?: string; kind?: string; rel?: string; data?: unknown }
+        try { o = JSON.parse(line) as typeof o } catch { counts.skipped++; continue }
+        try {
+          if (o.type === 'item' && o.data) {
+            if (ins.run(...itemToRow(o.data as FeedItem) as (string | number | null)[]).changes > 0) counts.items++
+            if (++inTxn >= 10_000) { this.db.exec('COMMIT'); this.db.exec('BEGIN'); inTxn = 0 }
           }
-        }
+          else if (o.type === 'source' && o.data) { const src = o.data as FeedSource; if (!this.srcList.find((x) => x.url === src.url)) { this.addSource(src); counts.sources++ } }
+          else if (o.type === 'digest' && o.data !== undefined) {
+            // rel 优先（新格式含 briefs/ 前缀）；day+kind 是旧导出格式的兼容推导。
+            // 两条路都过白名单——导入文件可能是他人分享的，穿越文件名不许落盘（audit P2 同款）
+            const rel = typeof o.rel === 'string' && DIGEST_REL_RE.test(o.rel) ? o.rel
+              : (typeof o.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(o.day)
+                ? `${o.day}${o.kind === 'hourly' ? '-hourly' : '-rss-briefing'}.md` : undefined)
+            if (rel) {
+              const f = join(digestsDir, rel)
+              mkdirSync(dirname(f), { recursive: true })
+              if (!ex(f)) { writeFileSync(f, typeof o.data === 'string' ? o.data : JSON.stringify(o.data)); counts.digests++ }
+            }
+          } else counts.skipped++
+        } catch { counts.skipped++ } // 单行 bind/写盘失败只丢该行
       }
       this.db.exec('COMMIT')
     } catch (e) { this.db.exec('ROLLBACK'); throw e }

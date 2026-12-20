@@ -1397,7 +1397,8 @@ export function apply(ctx: Context, config: ConfigType) {
       const top = store.items.filter((i) => doc.itemIds.includes(i.id)).slice(0, config.notifyMaxTitles)
         .map((i) => i.title).join('；')
       execFile('osascript', ['-e',
-        `display notification ${JSON.stringify(`${doc.itemCount} 条精选 ${top.slice(0, 120)}`)} with title ${JSON.stringify(doc.title)}`],
+        // C0/C1 控制符先剥掉：JSON.stringify 会产出 \uXXXX，AppleScript 不认该转义会整句语法错
+        `display notification ${JSON.stringify(`${doc.itemCount} 条精选 ${top.slice(0, 120)}`.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '))} with title ${JSON.stringify(doc.title.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' '))}`],
         () => {})
     }
     return doc

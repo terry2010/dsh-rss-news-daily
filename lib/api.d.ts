@@ -11,6 +11,7 @@ export interface Req {
     url?: string;
     headers?: Record<string, string | string[] | undefined>;
     on(ev: string, cb: (c?: unknown) => void): void;
+    destroy?(): void;
 }
 export interface Res {
     statusCode: number;

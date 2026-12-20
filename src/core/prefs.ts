@@ -89,7 +89,16 @@ export function normalizePrefs(value: unknown): PrefsFile {
     keywords: numMapOf(r.keywords),
     bannedKeywords: strListOf(r.bannedKeywords),
     sourceWeight: numMapOf(r.sourceWeight),
-    tuningHistory: Array.isArray(r.tuningHistory) ? r.tuningHistory as PrefsFile['tuningHistory'] : [],
+    // 逐元素消毒：畸形条目（at 非字符串等）会让 renderPrefs 的 h.at?.slice 崩掉整个设置页
+    tuningHistory: Array.isArray(r.tuningHistory)
+      ? (r.tuningHistory as unknown[]).flatMap((h) => {
+        const e = (typeof h === 'object' && h !== null ? h : {}) as Record<string, unknown>
+        const at = typeof e.at === 'string' ? e.at : ''
+        const text = typeof e.text === 'string' ? e.text : ''
+        const actions = Array.isArray(e.actions) ? e.actions.filter((a): a is string => typeof a === 'string') : []
+        return at || text ? [{ at, text, actions }] : []
+      }).slice(-50) // 只留最近 50 条——文件手写无限追加会让 prefs.json 膨胀
+      : [],
     llm: typeof llm.provider === 'string' && typeof llm.model === 'string'
       ? { provider: llm.provider, model: llm.model }
       : undefined,

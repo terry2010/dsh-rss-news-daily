@@ -30,8 +30,13 @@ const TOPIC_WORDS = /^(AI|人工智能|大模型|LLM|科技|技术|开发|程序
 
 const clamp = (n: number) => Math.min(3, Math.max(0.1, n))
 
+// hasOwn 读取：'__proto__'/'constructor' 等原型键会命中继承属性（Object.prototype/
+// Function）→ cur*factor=NaN 污染权重表；own 检查后缺省回 1
+const ownNum = (map: Record<string, number>, key: string): number =>
+  Object.hasOwn(map, key) ? map[key]! : 1
+
 function bump(map: Record<string, number>, key: string, factor: number): void {
-  const cur = map[key] ?? 1
+  const cur = ownNum(map, key)
   map[key] = Math.round(clamp(cur * factor) * 100) / 100
   if (map[key] === 1) delete map[key]
 }
@@ -64,12 +69,12 @@ export function parseTune(text: string, prefs: Prefs): TuneResult {
   }
 
   segments(UP_RE, (target) => {
-    const isTopic = TOPIC_WORDS.test(target) || target in patch.topics
+    const isTopic = TOPIC_WORDS.test(target) || Object.hasOwn(patch.topics, target)
     if (isTopic) { bump(patch.topics, target, 1.3); actions.push({ kind: 'topic_up', target, factor: 1.3 }) }
     else { bump(patch.keywords, target, 1.5); actions.push({ kind: 'keyword_up', target, factor: 1.5 }) }
   })
   segments(DOWN_RE, (target) => {
-    const isTopic = TOPIC_WORDS.test(target) || target in patch.topics
+    const isTopic = TOPIC_WORDS.test(target) || Object.hasOwn(patch.topics, target)
     if (isTopic) { bump(patch.topics, target, 0.7); actions.push({ kind: 'topic_down', target, factor: 0.7 }) }
     else { bump(patch.keywords, target, 0.6); actions.push({ kind: 'keyword_down', target, factor: 0.6 }) }
   })

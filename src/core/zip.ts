@@ -105,6 +105,7 @@ export function unzipEntries(buf: Buffer, caps: { entry?: number; total?: number
   for (let k = 0; k < count; k++) {
     if (buf.readUInt32LE(p) !== 0x02014b50) throw new Error('zip 中央目录损坏')
     const method = buf.readUInt16LE(p + 10)
+    const crcExpect = buf.readUInt32LE(p + 16) // 中央目录 CRC——解压后必须回验，坏块不许静默入库
     const compSize = buf.readUInt32LE(p + 20)
     const nlen = buf.readUInt16LE(p + 28)
     const elen = buf.readUInt16LE(p + 30)
@@ -122,6 +123,7 @@ export function unzipEntries(buf: Buffer, caps: { entry?: number; total?: number
       ? inflateRawSync(raw, { maxOutputLength: maxEntry })
       : method === 0 ? Buffer.from(raw) : null
     if (!data) throw new Error(`zip 内 ${name} 使用了不支持的压缩方式 ${method}`)
+    if (crc32(data) !== crcExpect) throw new Error(`zip 内 ${name} CRC 校验失败（包体损坏）`)
     totalBytes += data.length
     if (totalBytes > maxTotal) throw new Error(`zip 解压总量超过 ${maxTotal} 字节（疑似 zip 炸弹）`)
     out.push({ name, data })

@@ -523,7 +523,7 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
   })
 
   reg('/import', ['POST'], direct(async (q, r) => {
-    const st = deps.store as { importNdjson?: (f: string, d: string) => Promise<{ items: number; sources: number; digests: number }> }
+    const st = deps.store as { importNdjson?: (f: string, d: string) => Promise<{ items: number; sources: number; digests: number; skipped?: number }> }
     r.setHeader('content-type', 'application/json; charset=utf-8')
     if (!st.importNdjson) { r.statusCode = 400; r.end(JSON.stringify({ ok: false, error: 'sqlite backend required' })); return }
     const body = await readBody(q) as { path?: string }

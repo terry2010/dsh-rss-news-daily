@@ -18,6 +18,7 @@ function isPrivateIpv4(host: string): boolean {
   if (a === 172 && b >= 16 && b <= 31) return true
   if (a === 192 && b === 168) return true
   if (a === 100 && b >= 64 && b <= 127) return true // CGNAT
+  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15 基准测试段——内网常借用
   if (a >= 224) return true // multicast/reserved/broadcast
   return false
 }
@@ -45,9 +46,23 @@ function embeddedIpv4(h: string): string | null {
 
 function isPrivateIpv6(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '')
-  if (h === '::1' || h === '::' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) return true
+  if (h === '::1' || h === '::' || h.startsWith('fc') || h.startsWith('fd')) return true
+  // fe80::/10 链路本地：首个 hextet ∈ [fe80, febf]——startsWith('fe80:') 会漏掉 febx: 写法
+  const firstHextet = h.match(/^([0-9a-f]{1,4}):/)?.[1]
+  if (firstHextet) {
+    const hv = parseInt(firstHextet, 16)
+    if (hv >= 0xfe80 && hv <= 0xfebf) return true
+  }
   const v4 = embeddedIpv4(h)
-  return v4 !== null && isPrivateIpv4(v4)
+  if (v4 !== null) return isPrivateIpv4(v4)
+  // ::/96 IPv4-compatible（已废弃但部分栈仍路由）：::7f00:1 = 127.0.0.1——
+  // 末两 hextet 即内嵌 IPv4，解码后走 v4 私网判定
+  const compat = h.match(/^::(?:0+:)*([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+  if (compat) {
+    const hi = parseInt(compat[1]!, 16), lo = parseInt(compat[2]!, 16)
+    return isPrivateIpv4(`${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`)
+  }
+  return false
 }
 
 /** 校验通过返回 null，被拒返回原因字符串。 */
