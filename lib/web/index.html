@@ -11,7 +11,7 @@
 <meta property="og:description" content="自动抓取订阅源，AI 评分整理出一份精选日报。">
 <meta property="og:type" content="website">
 <title>RSS 每日精选 · dsh-rss-news-daily</title>
-<link rel="stylesheet" href="web/style.css?v=708f223239">
+<link rel="stylesheet" href="web/style.css?v=65d7486aa1">
 </head>
 <body>
 <header class="apphead">
@@ -232,16 +232,26 @@
     </div>
   </section>
 
-  <!-- 设置：先呈现日常选择，低频参数按用途独立折叠 -->
+  <!-- 设置：左侧分区导航 + 单分区内容（master-detail），顶部搜索直达 -->
   <section id="tab-prefs" class="settings-page" hidden>
     <div class="settings-intro">
       <h2>设置</h2>
-      <p>先选择关心的内容并安排更新时间；其他选项都可以保持默认，之后需要时再调整。除名单类长文本外，所有改动即时生效并自动保存。</p>
+      <p>选择左侧分区查看对应设置；或用搜索直达。所有改动即时生效并自动保存。</p>
     </div>
 
-    <details class="settings-fold" open>
-      <summary><span>内容偏好与模型</span><small>想多看/少看什么、关注哪些分类、用什么模型</small></summary>
-      <div class="settings-fold-body">
+    <div class="settings-layout">
+      <aside class="settings-side">
+        <div class="settings-search">
+          <svg class="set-search-ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg>
+          <input id="setSearch" type="search" placeholder="搜索设置…" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="setSearchResults" aria-activedescendant="">
+          <div id="setSearchResults" role="listbox" hidden></div>
+        </div>
+        <nav class="settings-nav" id="settingsNav" aria-label="设置分区"></nav>
+      </aside>
+
+      <div class="settings-main" id="settingsMain">
+    <section class="settings-pane" id="sec-prefs" data-pane="prefs">
+      <h3 class="pane-title">内容偏好</h3>
       <p class="settings-help">告诉插件你喜欢什么，或哪些内容不想看。例如：多推 AI Agent、少推币圈、屏蔽裁员。</p>
       <div class="settings-tune">
         <label class="tune-label" for="tuneText">调教偏好</label>
@@ -254,6 +264,11 @@
         <p class="settings-help">未选择的分类仍会采集并显示在「全部新闻」，只是不进入每日精选。勾选即刻保存。</p>
         <div id="subTopics" class="settings-topics"></div>
       </div>
+    </section>
+
+    <section class="settings-pane" id="sec-model" data-pane="model">
+      <h3 class="pane-title">模型与翻译</h3>
+      <p class="settings-help">日报、快报与专题的 AI 处理和外文翻译所用模型；留空时跟随 dsh 默认模型。选择即刻保存。</p>
       <div class="settings-subsection">
         <h4>新闻处理模型</h4>
         <p class="settings-help">留空时使用 dsh 的默认模型。选择即刻保存。</p>
@@ -295,34 +310,31 @@
         <label class="setting-check"><input type="checkbox" id="loopGuard"> 使用 dsh-loop-recover 阻止输出中的死循环并防止模型跑题</label>
         <div id="loopGuardInfo" class="hist"></div>
       </div>
-      </div>
-    </details>
+    </section>
 
-    <details class="settings-fold" open>
-      <summary><span>自动更新</span><small>每日精选生成和新闻更新的时间与频率</small></summary>
-      <div class="settings-fold-body">
+    <section class="settings-pane" id="sec-sched" data-pane="sched">
+      <h3 class="pane-title">自动更新</h3>
       <p class="settings-help">设置每日精选生成时间和新闻更新时刻。若同时安排在同一时刻，会先更新新闻，再生成精选。改动即刻保存生效。</p>
-      <div class="settings-sched">
-        <div class="sched-group"><span class="sched-label">生成每日精选</span><div id="schedDigestRows"></div></div>
-        <div class="sched-group"><span class="sched-label">更新新闻</span><div id="schedFetchRows"></div></div>
+      <div class="settings-subsection">
+        <h4>生成与更新时刻</h4>
+        <div class="settings-sched">
+          <div class="sched-group"><span class="sched-label">生成每日精选</span><div id="schedDigestRows"></div></div>
+          <div class="sched-group"><span class="sched-label">更新新闻</span><div id="schedFetchRows"></div></div>
+        </div>
+        <div class="setting-grid setting-grid-compact">
+          <label class="setting-control">自动检查频率
+            <span class="setting-input"><input type="number" id="schedInterval" min="5" style="width:90px"> 分钟</span>
+            <small>至少 5 分钟；留空使用默认间隔（60 分钟）。</small>
+          </label>
+          <label class="setting-check"><input type="checkbox" id="schedStartup"> 启动 dsh 时立即更新一次</label>
+        </div>
+        <div class="toolbar settings-actions">
+          <button id="btnSchedClear">恢复默认时间</button>
+        </div>
+        <div id="schedInfo" class="hist"></div>
       </div>
-      <div class="setting-grid setting-grid-compact">
-        <label class="setting-control">自动检查频率
-          <span class="setting-input"><input type="number" id="schedInterval" min="5" style="width:90px"> 分钟</span>
-          <small>至少 5 分钟；留空使用默认间隔（60 分钟）。</small>
-        </label>
-        <label class="setting-check"><input type="checkbox" id="schedStartup"> 启动 dsh 时立即更新一次</label>
-      </div>
-      <div class="toolbar settings-actions">
-        <button id="btnSchedClear">恢复默认时间</button>
-      </div>
-      <div id="schedInfo" class="hist"></div>
-      </div>
-    </details>
-
-    <details class="settings-fold">
-      <summary><span>高峰时段暂停</span><small>高峰只抓新闻·AI 暂停（快报可照常），低峰自动补跑欠账</small></summary>
-      <div class="settings-fold-body">
+      <div class="settings-subsection">
+        <h4>高峰时段暂停</h4>
         <p class="settings-help">本地模型负载高的时段可暂停 AI：窗口内只抓取新闻——正文判定、翻译、日报、专题一律暂停，欠账在低峰时段自动补跑。开「仍生成快报」后峰内快报照常产正式节（AI 评分+概括，只省翻译，低峰不重写）。支持跨零点窗口（如 22:00–06:00），时区与「自动更新」一致。改动即刻保存。</p>
         <div class="settings-checks">
           <label class="setting-check"><input type="checkbox" id="peakEnabled"> 启用高峰时段暂停</label>
@@ -342,59 +354,61 @@
         </div>
         <div id="peakInfo" class="hist"></div>
       </div>
-    </details>
+    </section>
 
-    <details class="settings-fold">
-      <summary><span>每日精选</span><small>精选数量、评分门槛与逐条摘要</small></summary>
-      <div class="settings-fold-body">
-        <p class="settings-help">这些选项会影响每日精选的内容和评分策略。修改后自动保存；不确定时保持默认即可。</p>
-        <div class="setting-grid">
-          <label class="setting-control">每日精选新闻数
-            <input type="number" id="dItems" min="1" max="200" placeholder="默认 100">
-            <small>控制每日精选收录多少条新闻。</small>
-          </label>
-          <label class="setting-control">每个分类最多收录
-            <input type="number" id="dPerTopic" min="0" placeholder="默认 4">
-            <small>设为 0 表示不限制每个分类的条数。</small>
-          </label>
-          <label class="setting-control">入选最低评分
-            <input type="number" id="dMinScore" min="0" max="10" placeholder="默认 5">
-            <small>只让评分达到此分数的新闻进入精选。</small>
-          </label>
-          <label class="setting-control">精选参考最近几小时的新闻
-            <input type="number" id="dCandH" min="0" placeholder="默认 72">
-            <small>按抓取时间圈定候选范围，设为 0 表示不限制。</small>
-          </label>
-          <label class="setting-control">已入选新闻的重推间隔（天）
-            <input type="number" id="dRedigest" min="1" placeholder="默认 3">
-            <small>近 N 天内入选过的新闻不再重复进日报。</small>
-          </label>
-          <label class="setting-control">生成逐条 AI 摘要的新闻数
-            <input type="number" id="dSumN" min="0" placeholder="默认 20">
-            <small>设为 0 可关闭逐条摘要。</small>
-          </label>
-          <label class="setting-control">每日总结长度（字数）
-            <input type="number" id="dSumLen" min="50" max="3000" placeholder="默认 800">
-            <small>控制每日精选开头总结的大致长度。</small>
-          </label>
-          <label class="setting-control">每轮最多评分新闻数
-            <input type="number" id="dScoreN" min="0" placeholder="默认 40">
-            <small>设为 0 表示关闭自动评分。</small>
-          </label>
+    <section class="settings-pane" id="sec-digest" data-pane="digest">
+      <h3 class="pane-title">每日精选</h3>
+      <p class="settings-help">这些选项会影响每日精选的内容和评分策略。修改后自动保存；不确定时保持默认即可。</p>
+      <details class="settings-subfold">
+        <summary><span>精选规则参数</span><small>一般无需调整</small></summary>
+        <div class="settings-subfold-body">
+          <div class="setting-grid">
+            <label class="setting-control">每日精选新闻数
+              <input type="number" id="dItems" min="1" max="200" placeholder="默认 100">
+              <small>控制每日精选收录多少条新闻。</small>
+            </label>
+            <label class="setting-control">每个分类最多收录
+              <input type="number" id="dPerTopic" min="0" placeholder="默认 4">
+              <small>设为 0 表示不限制每个分类的条数。</small>
+            </label>
+            <label class="setting-control">入选最低评分
+              <input type="number" id="dMinScore" min="0" max="10" placeholder="默认 5">
+              <small>只让评分达到此分数的新闻进入精选。</small>
+            </label>
+            <label class="setting-control">精选参考最近几小时的新闻
+              <input type="number" id="dCandH" min="0" placeholder="默认 72">
+              <small>按抓取时间圈定候选范围，设为 0 表示不限制。</small>
+            </label>
+            <label class="setting-control">已入选新闻的重推间隔（天）
+              <input type="number" id="dRedigest" min="1" placeholder="默认 3">
+              <small>近 N 天内入选过的新闻不再重复进日报。</small>
+            </label>
+            <label class="setting-control">生成逐条 AI 摘要的新闻数
+              <input type="number" id="dSumN" min="0" placeholder="默认 20">
+              <small>设为 0 可关闭逐条摘要。</small>
+            </label>
+            <label class="setting-control">每日总结长度（字数）
+              <input type="number" id="dSumLen" min="50" max="3000" placeholder="默认 800">
+              <small>控制每日精选开头总结的大致长度。</small>
+            </label>
+            <label class="setting-control">每轮最多评分新闻数
+              <input type="number" id="dScoreN" min="0" placeholder="默认 40">
+              <small>设为 0 表示关闭自动评分。</small>
+            </label>
+          </div>
         </div>
-        <div class="settings-checks">
-          <label class="setting-check"><input type="checkbox" id="dScoreFetch"> 抓取后自动评分</label>
-          <label class="setting-check"><input type="checkbox" id="dRescore"> 为缺少评分的新闻补评分</label>
-        </div>
-        <p class="settings-help">快报类型在「每日精选 → 快报 → 快报列表」里增删改（频率/新闻源/评分门槛/关键字/快报重点各自独立）。</p>
+      </details>
+      <div class="settings-checks">
+        <label class="setting-check"><input type="checkbox" id="dScoreFetch"> 抓取后自动评分</label>
+        <label class="setting-check"><input type="checkbox" id="dRescore"> 为缺少评分的新闻补评分</label>
       </div>
-    </details>
+      <p class="settings-help">快报类型在「每日精选 → 快报 → 快报列表」里增删改（频率/新闻源/评分门槛/关键字/快报重点各自独立）。</p>
+    </section>
 
-    <details class="settings-fold">
-      <summary><span>阅读与界面</span><small>字号、宽屏布局、导航入口与桌面通知</small></summary>
-      <div class="settings-fold-body">
-        <div class="settings-subsection">
-          <h4>阅读字号</h4>
+    <section class="settings-pane" id="sec-read" data-pane="read">
+      <h3 class="pane-title">阅读与界面</h3>
+      <div class="settings-subsection">
+        <h4>阅读字号</h4>
           <p class="settings-help">统一调整「全部新闻 / 日报 / 快报 / 专题」四处阅读字号（每次 ±10%，80%–160%）。在这里调整会覆盖并清除四处各自的单独设置；「全部新闻」条目行、「日报」「快报」节标题、「专题」标题与列表工具行也有 A− A＋ 可单独调整。改动立即生效并保存，重启 dsh 后保持。</p>
           <div class="toolbar">
             <button id="btnFzDown" title="统一缩小字号">A−</button>
@@ -420,12 +434,10 @@
           <label class="setting-check"><input type="checkbox" id="notifyDesktop"> 新快报生成时发送桌面通知</label>
           <p class="settings-help">通知内容为该时段快报摘要。macOS 上点击通知可直接打开快报，其余平台仅展示。默认关闭。</p>
         </div>
-      </div>
-    </details>
+    </section>
 
-    <details class="settings-fold">
-      <summary><span>数据与备份</span><small>新闻库存上限、保留时间与定时备份/恢复</small></summary>
-      <div class="settings-fold-body">
+    <section class="settings-pane" id="sec-data" data-pane="data">
+      <h3 class="pane-title">数据与备份</h3>
         <div class="settings-subsection">
           <h4>新闻库存</h4>
           <div class="setting-grid setting-grid-compact">
@@ -475,12 +487,42 @@
             <small class="field-sub">恢复会先停止在跑任务，然后覆盖当前新闻库、日报/快报和全部设置。</small>
           </div>
         </div>
-      </div>
-    </details>
+        <div class="settings-subsection">
+          <h4>Token 用量</h4>
+          <p class="settings-help">AI 调用的 token 消耗统计与费用估算。单价按每百万 tokens 填写，货币自定义；留空即 0 不计费用，缓存价留空按入价计，填 0 = 缓存免费。</p>
+          <div class="field">
+            <label for="statsView">视图</label>
+            <select id="statsView">
+              <option value="day">按日</option>
+              <option value="feature">按功能</option>
+              <option value="total">总计</option>
+            </select>
+            <label for="statsRange">范围</label>
+            <select id="statsRange">
+              <option value="7">近 7 天</option>
+              <option value="30">近 30 天</option>
+              <option value="0">全部</option>
+            </select>
+          </div>
+          <div class="stats-price">
+            <span class="stats-price-name">新闻处理模型</span>
+            <label class="f"><span class="f-lab">入</span><input type="number" id="priceDigestIn" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
+            <label class="f"><span class="f-lab">出</span><input type="number" id="priceDigestOut" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
+            <label class="f"><span class="f-lab">缓</span><input type="number" id="priceDigestCached" min="0" step="0.01" inputmode="decimal" placeholder="入价"></label>
+            <span class="hint">单价/百万 tokens</span>
+          </div>
+          <div class="stats-price">
+            <span class="stats-price-name">新闻翻译模型</span>
+            <label class="f"><span class="f-lab">入</span><input type="number" id="priceTrIn" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
+            <label class="f"><span class="f-lab">出</span><input type="number" id="priceTrOut" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
+            <label class="f"><span class="f-lab">缓</span><input type="number" id="priceTrCached" min="0" step="0.01" inputmode="decimal" placeholder="入价"></label>
+          </div>
+          <div id="statsBody" class="hist"></div>
+        </div>
+    </section>
 
-    <details class="settings-fold">
-      <summary><span>高级与排障</span><small>无效内容过滤、网络代理、统计与开发工具</small></summary>
-      <div class="settings-fold-body">
+    <section class="settings-pane" id="sec-adv" data-pane="adv">
+      <h3 class="pane-title">高级与排障</h3>
         <div class="settings-subsection">
           <h4>无效内容过滤</h4>
           <p class="settings-help">正文短于阈值的新闻进入检查：命中下方名单的整条不在「全部新闻」显示；未命中时由 AI 判断，判无效的只显示标题、并把该正文自动追加进名单。名单每行一条，归一化后精确匹配（忽略空白/标点/大小写）。AI 判定在抓取后自动进行，无需操作。</p>
@@ -497,7 +539,6 @@
           <label class="setting-control" style="display:block;margin-top:10px">无效内容名单（每行一条）
             <textarea id="stubList" rows="7" spellcheck="false" placeholder="点击查看原文"></textarea>
           </label>
-          <div class="toolbar settings-actions"><button id="btnStubSave" class="primary">保存</button></div>
         </div>
         <div class="settings-subsection">
           <h4>网络代理</h4>
@@ -520,35 +561,6 @@
           <p class="settings-help">系统根据反馈逐步调整的推荐倾向明细。</p>
           <div id="prefsView"></div>
         </div>
-        <div class="settings-subsection">
-          <h4>Token 用量</h4>
-          <div class="toolbar">
-            <label class="f" for="statsView"><span class="f-lab">视图</span><select id="statsView">
-              <option value="day">按日</option>
-              <option value="feature">按功能</option>
-              <option value="total">总计</option>
-            </select></label>
-            <label class="f" for="statsRange"><span class="f-lab">范围</span><select id="statsRange">
-              <option value="7">近 7 天</option>
-              <option value="30">近 30 天</option>
-              <option value="0">全部</option>
-            </select></label>
-            <span class="stats-price" title="单价按每百万 tokens 填写，货币自定义；留空即 0，不计费用；缓存价留空按入价计，填 0 = 缓存免费">
-              <span class="f-lab">新闻处理模型</span>
-              <label class="f"><span class="f-lab">入</span><input type="number" id="priceDigestIn" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
-              <label class="f"><span class="f-lab">出</span><input type="number" id="priceDigestOut" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
-              <label class="f"><span class="f-lab">缓</span><input type="number" id="priceDigestCached" min="0" step="0.01" inputmode="decimal" placeholder="入价"></label>
-            </span>
-            <span class="stats-price">
-              <span class="f-lab">新闻翻译模型</span>
-              <label class="f"><span class="f-lab">入</span><input type="number" id="priceTrIn" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
-              <label class="f"><span class="f-lab">出</span><input type="number" id="priceTrOut" min="0" step="0.01" inputmode="decimal" placeholder="0"></label>
-              <label class="f"><span class="f-lab">缓</span><input type="number" id="priceTrCached" min="0" step="0.01" inputmode="decimal" placeholder="入价"></label>
-            </span>
-            <span class="hint">单价/百万 tokens</span>
-          </div>
-          <div id="statsBody" class="hist"></div>
-        </div>
         <div class="settings-subsection" id="devSection" hidden>
           <h4>开发工具</h4>
           <p class="settings-help">开启后把每次模型调用的完整 prompt/回复、token 用量与生成速度按天写入 devlog/*.jsonl（含新闻正文，仅保存在本机）。默认关闭。</p>
@@ -563,22 +575,23 @@
             <button id="btnShowOnboard">重新看引导</button>
           </div>
         </div>
-      </div>
-    </details>
+    </section>
 
-    <section class="settings-card settings-danger">
-      <h3>危险操作</h3>
+    <section class="settings-pane settings-card settings-danger" id="sec-danger" data-pane="danger">
+      <h3 class="pane-title">危险操作</h3>
       <p class="settings-help">以下操作不可恢复，请谨慎使用。</p>
       <div class="field"><button id="btnClearAll" class="danger">删除所有新闻</button><span class="hint">清空已抓取的新闻条目；来源、偏好和日报快报会保留。</span></div>
       <div class="field"><button id="btnClearDigests" class="danger">清除日报/快报</button><span class="hint">删除本机保存的日报和快报文件。</span></div>
     </section>
 
-    <div class="settings-footer">© 2026 terry · MIT License · <span id="versionTag" style="user-select:none">v?.?.?</span></div>
+        <div class="settings-footer">© 2026 terry · MIT License · <span id="versionTag" style="user-select:none">v?.?.?</span></div>
+      </div>
+    </div>
   </section>
 </main>
 
 <script src="web/changelog.js?v=773104517b"></script>
 <script src="web/onboarding.js?v=620ba93b6c"></script>
-<script src="web/app.js?v=0c97336a4c"></script>
+<script src="web/app.js?v=426df8abb6"></script>
 </body>
 </html>
