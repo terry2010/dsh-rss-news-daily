@@ -104,6 +104,9 @@ export async function runBackupZip(dataDir: string, store: BackupStore, destDir:
     大库备份的 store.db 在旁车同名 .db 文件——一并搬进 pending。 */
 export async function stageRestore(dataDir: string, zipPath: string): Promise<{ files: number }> {
   const zf = backupDirOf(zipPath)
+  // 压缩包体量先验：解压总量本就封顶 2GiB，包体超过它必被 unzip 拒——先拦下省得整包读进内存
+  const zipSize = await stat(zf).then((s) => s.size, () => 0)
+  if (zipSize > 2 * 1024 ** 3) throw new Error('备份包超过 2GiB——不是本插件的备份或已损坏')
   const entries = unzipEntries(readFileSync(zf))
   const sidecar = zf.replace(/\.zip$/i, '.db')
   const dbInZip = entries.find((e) => e.name === 'store.db')

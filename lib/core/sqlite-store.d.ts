@@ -84,6 +84,7 @@ export declare class SqliteStore {
     private lastArchiveMaintAt;
     private dirtyItems;
     private proxyCache;
+    private importChain;
     /** 条目脏检测：窗口对象套 Proxy，任意层级写入（含 state.* 嵌套）都把根条目记入 dirtyItems——
         save() 只回写脏行。全窗口重写在万级条目库上是秒级事件循环阻塞（API 全卡）。 */
     private track;
@@ -92,7 +93,9 @@ export declare class SqliteStore {
     /** 窗口实际容量：min(窗口上限, 库配额)——配额比窗口小的库窗口仍是全量，行为与旧版一致 */
     private winCap;
     load(): Promise<void>;
-    /** 坏库隔离：关句柄→改名存档→开全新空库（调用方随后重跑 load 建 schema+回填内存） */
+    /** 坏库隔离：关句柄→连 WAL/SHM 一起改名存档→开全新空库（调用方随后重跑 load 建 schema+回填内存）。
+        伴生文件必须同走：close() 失败/未跑完 checkpoint 时 store.db-wal 会留在原名——
+        新空库打开会把旧库 WAL 重放回来，隔离形同虚设（audit-r5） */
     private isolateCorrupt;
     private icTimer;
     private lastIntegrityAt;
@@ -152,6 +155,12 @@ export declare class SqliteStore {
         是分钟级冻结+巨型 WAL（计数器/FTS 触发器逐行触发）。源删除=用户明确不要了，不归档。 */
     removeItemsBySource(sourceId: string): Promise<number>;
     removeSource(id: string): Promise<boolean>;
+    /** 写事务统一 SAVEPOINT 而非 BEGIN：importNdjson 的 for-await 事务可跨事件循环拍悬空——
+        期间裸 BEGIN 撞 "within a transaction"，catch 的 ROLLBACK 更会把导入事务整体误杀（audit-r5）。
+        SAVEPOINT 嵌套时 ROLLBACK TO 只退本写者改动、顶层时自成隐式事务——与 seedCounters 同款取舍。 */
+    private beginWrite;
+    private endWrite;
+    private abortWrite;
     addItems(items: FeedItem[]): number;
     markDigested(ids: string[], day: string): void;
     countUndigested(day: string): number;
@@ -200,6 +209,7 @@ export declare class SqliteStore {
         digests: number;
         skipped: number;
     }>;
+    private importNdjsonInner;
     /** 库文件字节数——备份/完整性检查的大小门控依据 */
     dbFileSize(): number;
     get dbPath(): string;

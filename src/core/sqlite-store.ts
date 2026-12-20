@@ -236,6 +236,7 @@ export class SqliteStore {
   private lastArchiveMaintAt = 0
   private dirtyItems = new Map<string, FeedItem>() // 自上次 save 以来被改过的条目（窗口 Proxy 脏标记）
   private proxyCache = new WeakMap<object, object>()
+  private importChain: Promise<unknown> = Promise.resolve() // NDJSON 导入串行链——并发导入的第二个 BEGIN 撞 within-a-transaction，其 catch ROLLBACK 还会误杀首个导入事务
 
   /** 条目脏检测：窗口对象套 Proxy，任意层级写入（含 state.* 嵌套）都把根条目记入 dirtyItems——
       save() 只回写脏行。全窗口重写在万级条目库上是秒级事件循环阻塞（API 全卡）。 */
@@ -350,10 +351,18 @@ export class SqliteStore {
     this.scheduleIntegrityCheck()
   }
 
-  /** 坏库隔离：关句柄→改名存档→开全新空库（调用方随后重跑 load 建 schema+回填内存） */
+  /** 坏库隔离：关句柄→连 WAL/SHM 一起改名存档→开全新空库（调用方随后重跑 load 建 schema+回填内存）。
+      伴生文件必须同走：close() 失败/未跑完 checkpoint 时 store.db-wal 会留在原名——
+      新空库打开会把旧库 WAL 重放回来，隔离形同虚设（audit-r5） */
   private isolateCorrupt(): void {
     try { this.db?.close() } catch { /* 未打开 */ }
-    if (existsSync(this.path)) renameSync(this.path, `${this.path}.corrupt-${Date.now()}`)
+    if (existsSync(this.path)) {
+      const bad = `${this.path}.corrupt-${Date.now()}`
+      renameSync(this.path, bad)
+      for (const ext of ['-wal', '-shm']) {
+        try { if (existsSync(`${this.path}${ext}`)) renameSync(`${this.path}${ext}`, `${bad}${ext}`) } catch { /* 尽力而为 */ }
+      }
+    }
     this.db = new DatabaseSync(this.path)
   }
 
@@ -425,6 +434,7 @@ export class SqliteStore {
   async restoreFrom(file: string): Promise<void> {
     // 先验后换：坏档 rename 进来再 load 失败会走隔离路径——旧库已 rm = 数据全丢
     if (!isSqliteFile(file)) throw new Error('恢复文件不是有效的 SQLite 数据库（store.db 损坏或备份不完整）')
+    await this.importChain.catch(() => {}) // 在飞 NDJSON 导入先收尾——关库会掐死它的事务与游标
     try { this.db.close() } catch { /* 幂等 */ }
     for (const ext of ['', '-wal', '-shm']) rmSync(`${this.path}${ext}`, { force: true })
     renameSync(file, this.path)
@@ -625,16 +635,26 @@ export class SqliteStore {
     this.srcList.splice(i, 1); return true
   }
 
+  /** 写事务统一 SAVEPOINT 而非 BEGIN：importNdjson 的 for-await 事务可跨事件循环拍悬空——
+      期间裸 BEGIN 撞 "within a transaction"，catch 的 ROLLBACK 更会把导入事务整体误杀（audit-r5）。
+      SAVEPOINT 嵌套时 ROLLBACK TO 只退本写者改动、顶层时自成隐式事务——与 seedCounters 同款取舍。 */
+  private beginWrite(): void { this.db.exec('SAVEPOINT wtxn') }
+  private endWrite(): void { this.db.exec('RELEASE wtxn') }
+  private abortWrite(): void {
+    try { this.db.exec('ROLLBACK TO wtxn') } catch { /* 存档点缺失（外层已回滚）即幂等 */ }
+    try { this.db.exec('RELEASE wtxn') } catch { /* 同上 */ }
+  }
+
   addItems(items: FeedItem[]): number {
     const ins = this.db.prepare(`INSERT OR IGNORE INTO items
       (id,hash,sourceId,topic,title,link,summary,content,publishedAt,fetchedAt,digestedDay,score,llmScore,llmReason,aiTitle,aiSummary,dupOf,dupCount,hotCycles,tags,reasons,state)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     const fresh: FeedItem[] = []
-    this.db.exec('BEGIN')
+    this.beginWrite()
     try {
       for (const i of items) { if ((ins.run(...itemToRow(i) as (string | number | null)[])).changes > 0) fresh.push(i) }
-      this.db.exec('COMMIT')
-    } catch (e) { this.db.exec('ROLLBACK'); throw e }
+      this.endWrite()
+    } catch (e) { this.abortWrite(); throw e }
     // 逐条 unshift 是 O(n·k)；反转后一次前插等价（每条 unshift 会把已插入项逆序压到队首）
     this.window.splice(0, 0, ...fresh.reverse().map((i) => this.wrapItem(i)))
     if (this.window.length > this.winCap()) this.window.length = this.winCap()
@@ -644,9 +664,9 @@ export class SqliteStore {
 
   markDigested(ids: string[], day: string): void {
     const u = this.db.prepare('UPDATE items SET digestedDay=? WHERE id=?')
-    this.db.exec('BEGIN')
-    try { for (const id of ids) u.run(day, id); this.db.exec('COMMIT') }
-    catch (e) { this.db.exec('ROLLBACK'); throw e }
+    this.beginWrite()
+    try { for (const id of ids) u.run(day, id); this.endWrite() }
+    catch (e) { this.abortWrite(); throw e }
     const idSet = new Set(ids) // O(窗口×ids)→O(窗口)——includes 线性查找在大窗口下是隐形税
     for (const i of this.window) if (idSet.has(i.id)) i.digestedDay = day
   }
@@ -660,7 +680,7 @@ export class SqliteStore {
       只 UPDATE 自上次 save 以来被改过的行——万级窗口全量重写会把事件循环堵秒级。 */
   async save(): Promise<void> {
     const dirtyItems = [...this.dirtyItems.values()]
-    this.db.exec('BEGIN')
+    this.beginWrite()
     try {
       if (dirtyItems.length) {
         const up = this.db.prepare(`UPDATE items SET topic=?,title=?,link=?,summary=?,content=?,publishedAt=?,digestedDay=?,score=?,llmScore=?,llmReason=?,aiTitle=?,aiSummary=?,dupOf=?,dupCount=?,hotCycles=?,tags=?,reasons=?,state=? WHERE id=?`)
@@ -672,9 +692,9 @@ export class SqliteStore {
       const setMeta = this.db.prepare('INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)')
       for (const [k, v] of Object.entries(this.metaObj)) if (k !== 'health') setMeta.run(k, JSON.stringify(v))
       setMeta.run('health', JSON.stringify(this.metaObj.health ?? {}))
-      this.db.exec('COMMIT')
+      this.endWrite()
       this.dirtyItems.clear()
-    } catch (e) { this.db.exec('ROLLBACK'); throw e }
+    } catch (e) { this.abortWrite(); throw e }
     await this.prune()
   }
 
@@ -686,7 +706,7 @@ export class SqliteStore {
     if (n >= 0 && n < 100_000) {
       this.db.exec('DELETE FROM items') // 小库单语句即完，不走重建
     } else {
-      this.db.exec('BEGIN')
+      this.beginWrite()
       try {
         this.db.exec('DROP TABLE IF EXISTS items_fts') // 触发器随 items 销毁；fts 表随重建
         this.db.exec('DROP TABLE items')
@@ -694,8 +714,8 @@ export class SqliteStore {
         if (this.ftsEnabled) this.db.exec(FTS)
         this.db.exec(COUNTER_TRIGGERS)
         this.db.exec("INSERT OR REPLACE INTO counters (key,n) VALUES ('total',0),('hidden',0)")
-        this.db.exec('COMMIT')
-      } catch (e) { this.db.exec('ROLLBACK'); throw e }
+        this.endWrite()
+      } catch (e) { this.abortWrite(); throw e }
       this.ensureStateCols() // VIRTUAL 列瞬时；索引在空库上瞬时
       for (const sql of [IDX_ITEMS_STATE, IDX_ITEMS_PUBSORT]) { try { this.db.exec(sql) } catch { /* 幂等兜底 */ } }
       if (this.pruneLowQuality()) { try { this.db.exec(IDX_ITEMS_QUALITY) } catch { /* 同上 */ } }
@@ -936,6 +956,18 @@ export class SqliteStore {
   /** NDJSON 导入：逐行 parse+merge 幂等。坏行跳过不炸全档（他人分享的文件可能混入
       手改行/截断行——单行 JSON.parse 或 bind 失败只丢该行，事务继续）。 */
   async importNdjson(file: string, digestsDir: string): Promise<{ items: number; sources: number; digests: number; skipped: number }> {
+    // 串行链：导入事务跨 for-await 让出——并发第二个导入的 BEGIN 撞 within-a-transaction，
+    // 其 catch ROLLBACK 还会把首个导入事务整体误杀（audit-r5）
+    const prev = this.importChain
+    let release!: () => void
+    this.importChain = new Promise<void>((r) => { release = r })
+    await prev.catch(() => {})
+    try {
+      return await this.importNdjsonInner(file, digestsDir)
+    } finally { release() }
+  }
+
+  private async importNdjsonInner(file: string, digestsDir: string): Promise<{ items: number; sources: number; digests: number; skipped: number }> {
     const rl = createInterface({ input: createReadStream(file), crlfDelay: Infinity })
     const ins = this.db.prepare(`INSERT OR IGNORE INTO items
       (id,hash,sourceId,topic,title,link,summary,content,publishedAt,fetchedAt,digestedDay,score,llmScore,llmReason,aiTitle,aiSummary,dupOf,dupCount,hotCycles,tags,reasons,state)

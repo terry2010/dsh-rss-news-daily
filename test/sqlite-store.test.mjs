@@ -271,3 +271,34 @@ test('sql: queryItems 专题参数——sources 精确 IN / 日期 COALESCE 回�
   const hi = st.queryItems({ ...range, minScore: 8 })
   assert.deepEqual(hi.items.map((i) => i.id), ['a']) // c=4、d=7.2 都不够
 })
+
+test('sql: 导入进行中 save() 不撞事务/不误杀导入（audit-r5 回归）', async () => {
+  const { st, dir } = await mk()
+  // 行多→for-await 多次让出→导入事务悬空窗口足够大；旧实现 save() 的 BEGIN 撞
+  // "within a transaction"，其 catch ROLLBACK 还会把导入事务整体误杀
+  const items = Array.from({ length: 20_000 }, (_, i) => ({ type: 'item', data: mkItem(`imp${i}`) }))
+  const f = join(dir, 'bulk.ndjson')
+  writeFileSync(f, items.map((o) => JSON.stringify(o)).join('\n') + '\n')
+  const digests = join(dir, 'digests')
+  const p = st.importNdjson(f, digests)
+  const saveErrs = []
+  for (let i = 0; i < 30; i++) { // 导入全程反复 save——至少有一次落在事务悬空窗口内
+    await new Promise((r) => setImmediate(r))
+    st.meta.lastFetchAt = `t${i}`
+    await st.save().catch((e) => saveErrs.push(e))
+  }
+  const c = await p
+  assert.deepEqual(saveErrs, [], 'save() during import must not throw')
+  assert.equal(c.items, 20_000)
+  assert.equal(st.count(), 20_000)
+})
+
+test('sql: 并发 NDJSON 导入串行化不互杀事务（audit-r5）', async () => {
+  const { st, dir } = await mk()
+  const f = join(dir, 'a.ndjson')
+  writeFileSync(f, [mkItem('x'), mkItem('y')].map((d) => JSON.stringify({ type: 'item', data: d })).join('\n') + '\n')
+  // 旧实现：第二个导入的 BEGIN 撞 within-a-transaction，其 catch ROLLBACK 误杀首个事务
+  const [c1, c2] = await Promise.all([st.importNdjson(f, join(dir, 'd1')), st.importNdjson(f, join(dir, 'd2'))])
+  assert.equal(c1.items + c2.items, 2) // 一个导 2、另一个幂等 0
+  assert.equal(st.count(), 2)
+})
