@@ -115,7 +115,7 @@ export function renderDigest(options: DigestRenderOptions): string {
   const flatTopic = (t: string) => String(t).replace(/[\s[\]()]+/g, ' ').trim()
   const mdAnchor = (t: string) => flatTopic(t).replace(/[<>"'`]/g, '').trim()
   const domainSec = options.domainSummaries?.length
-    ? ['## 领域目录', '', ...options.domainSummaries.map((d) => `- **[${flatTopic(d.topic)}](#${mdAnchor(d.topic)})** · ${d.count}条 — ${d.text.replace(/^#+\s*/, '').replace(/\s+/g, ' ').trim().slice(0, 80)}`), ''].join('\n')
+    ? ['## 领域目录', '', ...options.domainSummaries.map((d) => `- **[${flatTopic(d.topic)}](#${mdAnchor(d.topic)})** · ${d.count}条 — ${escapeLinkText(d.text.replace(/^#+\s*/, '')).slice(0, 80)}`), ''].join('\n')
     : ''
   const itemLine = (item: (typeof options.items)[number], index: number) => {
     const source = escapeLinkText(options.sourceTitles.get(item.sourceId) ?? item.sourceId) // 源标题来自 feed——压平空白+剥结构符防换行/链接注入 meta 行
@@ -156,7 +156,7 @@ export function renderDigest(options: DigestRenderOptions): string {
   for (const [topic, list] of byTopic) {
     sectionParts.push(`### ${flatTopic(topic)}`, '')
     const dom = summaryByTopic.get(topic)
-    if (dom) sectionParts.push(`> ${dom.text.replace(/\s+/g, ' ').trim().slice(0, 200)}`, '')
+    if (dom) sectionParts.push(`> ${escapeLinkText(dom.text.replace(/^#+\s*/, '')).slice(0, 200)}`, '')
     sectionParts.push(...list.map(({ item, index }) => itemLine(item, index)), '')
   }
   const section = sectionParts.join('\n')
