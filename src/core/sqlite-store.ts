@@ -10,6 +10,7 @@ import { createInterface } from 'node:readline'
 import type { FeedItem, FeedSource } from './types.js'
 import { UNSCORED_PRUNE_GRACE_MS } from './types.js'
 import type { StoreMeta } from './store.js'
+import { coerceTokenStats } from './token-stats.js'
 import type { LogSink } from './types.js'
 
 const noopLog: LogSink = { info() {}, warn() {}, error() {} }
@@ -397,7 +398,42 @@ export class SqliteStore {
     // meta kv → 内存对象
     this.metaObj = { lastFetchAt: '', lastDigestAt: '', lastDigestDay: '' } as StoreMeta & { health?: Record<string, FeedSource['health']> }
     for (const r of this.db.prepare('SELECT key, value FROM meta').all() as Row[]) {
-      try { Object.assign(this.metaObj, { [r.key as string]: JSON.parse(r.value as string) }) } catch { /* 坏值跳过 */ }
+      const key = r.key as string
+      // '__proto__' 经 Object.assign 的 [[Set]] 触发原型 setter——metaObj 原型被换
+      // （库文件本地可写，NDJSON 导入不碰 meta 但手改/旧版脏行可达）；constructor/
+      // prototype 同列跳过，零成本
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue
+      try { Object.assign(this.metaObj, { [key]: JSON.parse(r.value as string) }) } catch { /* 坏值跳过 */ }
+    }
+    // 结构化 meta 形状归一（audit-r14）：值是任意 JSON——tokenStats='str' 会让
+    // addTokenStats 每次 LLM 调用 TypeError 全功能瘫痪；briefRuns/peakDefer 同型。
+    // 归一在此一次收口，运行期 metaObj 只被插件自身写正确形状
+    {
+      const ts = coerceTokenStats(this.metaObj.tokenStats)
+      if (ts) this.metaObj.tokenStats = ts as StoreMeta['tokenStats']; else delete this.metaObj.tokenStats
+      const strMap = (v: unknown): Record<string, string> | undefined => {
+        if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined
+        const out: Record<string, string> = {}
+        for (const [k, x] of Object.entries(v)) if (k !== '__proto__' && k !== 'constructor' && k !== 'prototype' && typeof x === 'string') out[k] = x
+        return out
+      }
+      const br = strMap(this.metaObj.briefRuns)
+      if (br) this.metaObj.briefRuns = br; else delete this.metaObj.briefRuns
+      // deletedBuiltin 是 string[]——'str' 会让 removeSource 的 splice/push TypeError
+      const db = this.metaObj.deletedBuiltin
+      if (db !== undefined) {
+        if (Array.isArray(db)) this.metaObj.deletedBuiltin = db.filter((x): x is string => typeof x === 'string')
+        else delete this.metaObj.deletedBuiltin
+      }
+      const pd = this.metaObj.peakDefer
+      if (typeof pd !== 'object' || pd === null || Array.isArray(pd)) delete this.metaObj.peakDefer
+      else {
+        const clean: NonNullable<StoreMeta['peakDefer']> = {}
+        if (typeof pd.since === 'string') clean.since = pd.since
+        if (typeof pd.digest === 'boolean') clean.digest = pd.digest
+        if (typeof pd.briefSkipped === 'number' && Number.isFinite(pd.briefSkipped)) clean.briefSkipped = pd.briefSkipped
+        this.metaObj.peakDefer = clean
+      }
     }
     // sources 表 → 内存（老 json 的 sources 合并进来）
     // 逐行 try/catch 同 meta 口径：单行坏 JSON 不再让 load() 整体抛死（meta 行本就有保护，这里补齐）

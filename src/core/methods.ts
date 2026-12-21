@@ -46,10 +46,30 @@ type MethodStateMeta = StoreMeta & { methodState?: Record<string, Record<string,
 
 /** adapter 游标 kv：写进 store.meta.methodState[srcId]，持久化随后续 store.save() 落盘 */
 export function methodKv(store: StoreLike, srcId: string): MethodCtx['kv'] {
-  const bucket = () => ((store.meta as MethodStateMeta).methodState ??= {})
+  const bucket = () => {
+    const m = store.meta as MethodStateMeta
+    if (typeof m.methodState !== 'object' || m.methodState === null) m.methodState = {}
+    return m.methodState
+  }
+  // srcId 来自源数据（NDJSON 可导入/库可手改）：'__proto__'/'constructor'/'hasOwnProperty'
+  // 等继承名会让 ??= 落到 Object.prototype 或共享函数上写游标——hasOwn+defineProperty
+  // 强制 own 数据属性，任何键名都收敛在 methodState 自身（audit-r14）
+  const inner = (): Record<string, string> | undefined => {
+    const b = bucket()
+    const cur = Object.hasOwn(b, srcId) ? b[srcId] : undefined
+    if (cur !== null && typeof cur === 'object') return cur as Record<string, string>
+    const fresh: Record<string, string> = {}
+    Object.defineProperty(b, srcId, { value: fresh, writable: true, enumerable: true, configurable: true })
+    return fresh
+  }
   return {
-    get: (k) => bucket()[srcId]?.[k],
-    set: (k, v) => { (bucket()[srcId] ??= {})[k] = v },
+    get: (k) => {
+      const b = bucket()
+      const m = Object.hasOwn(b, srcId) ? b[srcId] : undefined
+      const v = m !== null && typeof m === 'object' ? (m as Record<string, unknown>)[k] : undefined
+      return typeof v === 'string' ? v : undefined
+    },
+    set: (k, v) => { const m = inner(); if (m) m[k] = v },
   }
 }
 

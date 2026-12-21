@@ -331,3 +331,40 @@ test('sql: NDJSON 导入消毒畸形条目/拒非 http(s) 源（audit-r6 回归�
   assert.ok(Array.isArray(it.tags) || it.tags === undefined)
   assert.ok(!st.sources.some((s) => s.url.startsWith('javascript:')), 'non-http source must not be stored')
 })
+
+test('sql: meta 形状归一——__proto__ 键与脏结构化字段加载时收敛', async () => {
+  const { st, dir } = await mk()
+  // 手改库/旧版脏数据场景：直接写 meta 行（NDJSON 导入不碰 meta，故走 db 层）
+  const ins = st.db.prepare('INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)')
+  ins.run('__proto__', '{"polluted":1}')
+  ins.run('tokenStats', '"str"')
+  ins.run('briefRuns', '"x"')
+  ins.run('deletedBuiltin', '"not-array"')
+  ins.run('peakDefer', '[1,2]')
+  const { SqliteStore } = await import('../lib/core/sqlite-store.js')
+  const st2 = new SqliteStore({ path: join(dir, 'store.db') })
+  await st2.load()
+  // 旧代码下 metaObj 原型被换成 {polluted:1}——meta.polluted 经原型链读到 1；
+  // 修复后 __proto__ 键被跳过，原型保持 Object.prototype
+  assert.equal(Object.getPrototypeOf(st2.meta), Object.prototype)
+  assert.equal(st2.meta.polluted, undefined)
+  assert.equal(st2.meta.tokenStats, undefined)   // 'str' → 丢弃（否则 addTokenStats 每次 LLM 调用 TypeError）
+  assert.equal(st2.meta.briefRuns, undefined)
+  assert.equal(st2.meta.deletedBuiltin, undefined)
+  assert.equal(st2.meta.peakDefer, undefined)
+})
+
+test('sql: meta 合法结构化字段原样保留', async () => {
+  const { st, dir } = await mk()
+  const ins = st.db.prepare('INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)')
+  ins.run('briefRuns', JSON.stringify({ hourly: '2026-01-01T08:00:00Z' }))
+  ins.run('peakDefer', JSON.stringify({ since: '2026-01-01T00:00:00Z', digest: true, briefSkipped: 2 }))
+  ins.run('tokenStats', JSON.stringify({ totalIn: 10, totalOut: 5, days: { '2026-01-01': { in: 10, out: 5, digest: 3, score: 2, translate: 0, topic: 0 } } }))
+  const { SqliteStore } = await import('../lib/core/sqlite-store.js')
+  const st2 = new SqliteStore({ path: join(dir, 'store.db') })
+  await st2.load()
+  assert.equal(st2.meta.briefRuns.hourly, '2026-01-01T08:00:00Z')
+  assert.equal(st2.meta.peakDefer.since, '2026-01-01T00:00:00Z')
+  assert.equal(st2.meta.peakDefer.briefSkipped, 2)
+  assert.equal(st2.meta.tokenStats.days['2026-01-01'].in, 10)
+})

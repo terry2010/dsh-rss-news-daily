@@ -78,3 +78,22 @@ test('stream 标志：SourceDef→FeedSource 透传，缺省 undefined', async (
   const n = toFeedSource({ url: 'https://flash.example/n', title: 'N' })
   assert.equal(n.stream, false)
 })
+
+test('methodKv: __proto__/继承名 srcId 不污染 Object.prototype', async () => {
+  const { methodKv } = await import('../lib/core/methods.js')
+  const { Store } = await import('../lib/core/store.js')
+  const store = new Store({ dir: mkdtempSync(join(tmpdir(), 'rnd-mkv-')) })
+  for (const bad of ['__proto__', 'constructor', 'hasOwnProperty', 'toString']) {
+    const kv = methodKv(store, bad)
+    kv.set('cursor', 'x')
+    assert.equal(kv.get('cursor'), 'x')
+  }
+  assert.equal({}.cursor, undefined)          // Object.prototype 未被写
+  assert.equal({}.polluted, undefined)
+  assert.equal(typeof {}.hasOwnProperty, 'function') // 共享函数未被覆写
+  // 正常 srcId 往返不受影响
+  const kv2 = methodKv(store, 'https://x/feed')
+  kv2.set('cursor', '42')
+  assert.equal(kv2.get('cursor'), '42')
+  assert.equal(methodKv(store, 'https://x/feed').get('cursor'), '42')
+})

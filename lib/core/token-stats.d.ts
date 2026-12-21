@@ -32,4 +32,9 @@ export interface TokenMeta {
 }
 /** 把一次 LLM 用量累计进 meta（按日+按功能）；零用量跳过 */
 export declare function addTokenStats(meta: TokenMeta, feature: TokenFeature, usage: TokenUsage | undefined, day: string): void;
+/** meta.tokenStats 落盘值形状归一：值是任意 JSON（手改/旧版脏行可达）——
+ *  'str'/缺 days 的对象会让 addTokenStats 的 ?? 链拿到非对象后属性写入 TypeError，
+ *  每次 LLM 调用都炸。非法整体丢弃（统计是展示面，重建即可）；
+ *  days 键必须 YYYY-MM-DD（日桶键由 zonedDayKey 生成，其他键含 __proto__ 一律丢）。 */
+export declare function coerceTokenStats(v: unknown): TokenStats | undefined;
 //# sourceMappingURL=token-stats.d.ts.map

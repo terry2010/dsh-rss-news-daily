@@ -36,3 +36,43 @@ export function addTokenStats(meta: TokenMeta, feature: TokenFeature, usage: Tok
   const keys = Object.keys(st.days)
   if (keys.length > DAYS_CAP) for (const k of keys.sort().slice(0, keys.length - DAYS_CAP)) delete st.days[k]
 }
+
+const asObj = (v: unknown): Record<string, unknown> | undefined =>
+  (typeof v === 'object' && v !== null && !Array.isArray(v) ? v as Record<string, unknown> : undefined)
+const fin = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+
+/** meta.tokenStats 落盘值形状归一：值是任意 JSON（手改/旧版脏行可达）——
+ *  'str'/缺 days 的对象会让 addTokenStats 的 ?? 链拿到非对象后属性写入 TypeError，
+ *  每次 LLM 调用都炸。非法整体丢弃（统计是展示面，重建即可）；
+ *  days 键必须 YYYY-MM-DD（日桶键由 zonedDayKey 生成，其他键含 __proto__ 一律丢）。 */
+export function coerceTokenStats(v: unknown): TokenStats | undefined {
+  const o = asObj(v)
+  const days = o && asObj(o.days)
+  if (!o || !days) return undefined
+  const out: TokenStats = { totalIn: fin(o.totalIn) ?? 0, totalOut: fin(o.totalOut) ?? 0, days: {} }
+  const tc = fin(o.totalCached); if (tc !== undefined) out.totalCached = tc
+  for (const [k, dv] of Object.entries(days)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) continue
+    const d = asObj(dv)
+    const din = d && fin(d.in), dout = d && fin(d.out)
+    if (din === undefined || dout === undefined) continue
+    const day: TokenDayStat = { in: din, out: dout, digest: fin(d!.digest) ?? 0, score: fin(d!.score) ?? 0, translate: fin(d!.translate) ?? 0, topic: fin(d!.topic) ?? 0 }
+    const c = fin(d!.cached); if (c !== undefined) day.cached = c
+    const fio = asObj(d!.featureIO)
+    if (fio) {
+      const fo: NonNullable<TokenDayStat['featureIO']> = {}
+      for (const [f, fv] of Object.entries(fio)) {
+        if (f !== 'digest' && f !== 'score' && f !== 'translate' && f !== 'topic') continue
+        const p = asObj(fv)
+        const fi = p && fin(p.in), fo2 = p && fin(p.out)
+        if (fi === undefined || fo2 === undefined) continue
+        const e: { in: number; out: number; cached?: number } = { in: fi, out: fo2 }
+        const fc = p && fin(p.cached); if (fc !== undefined) e.cached = fc
+        fo[f] = e
+      }
+      if (Object.keys(fo).length) day.featureIO = fo
+    }
+    out.days[k] = day
+  }
+  return out
+}
