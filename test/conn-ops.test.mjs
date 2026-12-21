@@ -209,3 +209,17 @@ test('ops: /fetch-test 分派——非 http(s) 400； svc.testFetch 结果透传
   assert.deepEqual(hit, { url: 'https://x.com/feed', proxy: true }, 'proxy=true 布尔翻译')
   assert.equal(out.status, 200)
 })
+
+test('ops: tryJson 顶层非对象 → 400（null/数组/标量不再 TypeError 成 500）', async () => {
+  const deps = await mkDeps()
+  const routes = []
+  mountConnApi({ fetch: { register: (r) => { routes.push(r); return async () => {} } } }, deps)
+  const route = routes.find((r) => r.path === `${NS}/sources`)
+  for (const raw of ['null', '[1,2]', '123', '"x"']) {
+    const res = await route.fetch(new Request(`http://x${NS}/sources`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: raw,
+    }))
+    assert.equal(res.status, 400, `body=${raw}`)
+    assert.equal(JSON.parse(await res.text()).error, 'invalid JSON body')
+  }
+})

@@ -127,10 +127,14 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
   /** legacy 直挂：handler 工厂产出 (req,res) 形态，exact 路由无路径参数的从 query/body 翻译。 */
   const direct = (legacy: LegacyHandler) => (request: Request) => invoke(request, legacy)
 
-  /** POST body JSON 解析：畸形 → 400（裸 JSON.parse 抛进 wrap 兜底会变 500，语义不对） */
+  /** POST body JSON 解析：畸形 → 400（裸 JSON.parse 抛进 wrap 兜底会变 500，语义不对）；
+   *  顶层必须是对象——'null'/123 这类合法 JSON 的 .action 访问会 TypeError，同样该落 400 而非 500（audit-r19） */
   const tryJson = (body: Buffer): { ok: true; v: Record<string, unknown> } | { ok: false; res: Response } => {
-    try { return { ok: true, v: JSON.parse(body.toString('utf8') || '{}') as Record<string, unknown> } }
-    catch { return { ok: false, res: jsonResponse({ ok: false, error: 'invalid JSON body' }, 400) } }
+    try {
+      const v = JSON.parse(body.toString('utf8') || '{}') as unknown
+      if (typeof v !== 'object' || v === null || Array.isArray(v)) return { ok: false, res: jsonResponse({ ok: false, error: 'invalid JSON body' }, 400) }
+      return { ok: true, v: v as Record<string, unknown> }
+    } catch { return { ok: false, res: jsonResponse({ ok: false, error: 'invalid JSON body' }, 400) } }
   }
 
   // ---- 纯平移：handler 内部自做方法/参数分发 ----
