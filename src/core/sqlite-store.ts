@@ -188,6 +188,27 @@ const coerceItemData = (v: unknown): FeedItem | undefined => {
   } as FeedItem
 }
 
+/** meta.health 落盘值形状归一（audit-r16）：键=源 id（NDJSON 导入可控），值=任意 JSON。
+ *  非对象整体丢弃；条目只收对象，数值字段有限非负数化、字符串限类——
+ *  脏 ok/fail 会让 recordHealth 的 avgMs 算出 NaN 连锁污染。
+ *  键一律 defineProperty 写入：'__proto__' 源 id 不触发原型 setter（与 setHealth 同款收口）。 */
+const coerceHealthMap = (v: unknown): Record<string, FeedSource['health']> | undefined => {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return undefined
+  const fin = (x: unknown): number | undefined => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : undefined)
+  const str = (x: unknown): string | undefined => (typeof x === 'string' && x !== '' ? x : undefined)
+  const out: Record<string, FeedSource['health']> = {}
+  for (const [k, dv] of Object.entries(v)) {
+    if (typeof dv !== 'object' || dv === null || Array.isArray(dv)) continue
+    const d = dv as Record<string, unknown>
+    const h: FeedSource['health'] = { ok: fin(d.ok) ?? 0, fail: fin(d.fail) ?? 0, failStreak: fin(d.failStreak) ?? 0 }
+    const avg = fin(d.avgMs); if (avg !== undefined) h.avgMs = avg
+    const cu = str(d.cooldownUntil); if (cu !== undefined) h.cooldownUntil = cu
+    const le = str(d.lastError); if (le !== undefined) h.lastError = le
+    Object.defineProperty(out, k, { value: h, writable: true, enumerable: true, configurable: true })
+  }
+  return out
+}
+
 /** 不可信源行归一化（NDJSON 导入/库内脏行/老 JSON 迁移共用）：
     cooldownHours/weight 进算术与乘法——字符串/对象会产 NaN；
     recordHealth 的 cooldownUntil 遇 NaN 抛 RangeError，整轮抓取当场夭折（audit-r8）。
@@ -434,6 +455,10 @@ export class SqliteStore {
         if (typeof pd.briefSkipped === 'number' && Number.isFinite(pd.briefSkipped)) clean.briefSkipped = pd.briefSkipped
         this.metaObj.peakDefer = clean
       }
+      // health 同型（audit-r16）：'str' 会让 setHealth 的 defineProperty/属性写 TypeError，
+      // getHealth 恒 undefined 静默降级；条目内脏数值让 recordHealth 算出 NaN
+      const hm = coerceHealthMap(this.metaObj.health)
+      if (hm) this.metaObj.health = hm; else delete this.metaObj.health
     }
     // sources 表 → 内存（老 json 的 sources 合并进来）
     // 逐行 try/catch 同 meta 口径：单行坏 JSON 不再让 load() 整体抛死（meta 行本就有保护，这里补齐）
@@ -712,7 +737,12 @@ export class SqliteStore {
     }
   }
 
-  setHealth(id: string, health: FeedSource['health']): void { this.health[id] = health }
+  setHealth(id: string, health: FeedSource['health']): void {
+    // id 来自源数据（NDJSON 导入可控）：'__proto__' 走 [[Set]] 只换 metaObj.health
+    // 的原型不建 own 属性——健康度静默丢失且原型被换成 health 形对象。
+    // defineProperty 绕过 setter，与 r14 methodKv 同款收口（audit-r16）
+    Object.defineProperty(this.health, id, { value: health, writable: true, enumerable: true, configurable: true })
+  }
   getHealth(id: string) { return this.health[id] }
 
   addSource(source: FeedSource): void {

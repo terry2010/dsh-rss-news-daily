@@ -368,3 +368,49 @@ test('sql: meta 合法结构化字段原样保留', async () => {
   assert.equal(st2.meta.peakDefer.briefSkipped, 2)
   assert.equal(st2.meta.tokenStats.days['2026-01-01'].in, 10)
 })
+
+test('sql: health 形状归一——非对象整体丢弃、条目字段收敛、__proto__ 键安全', async () => {
+  const { st, dir } = await mk()
+  const ins = st.db.prepare('INSERT OR REPLACE INTO meta (key,value) VALUES (?,?)')
+  ins.run('health', JSON.stringify({
+    good: { ok: 3, fail: 1, failStreak: 0, avgMs: 120, cooldownUntil: '2026-01-02T00:00:00Z', lastError: 'boom' },
+    dirty: { ok: 'x', fail: -2, failStreak: 'y', avgMs: 'z', cooldownUntil: 42, lastError: {} },
+    notobj: 'str',
+    nul: null,
+  }))
+  const { SqliteStore } = await import('../lib/core/sqlite-store.js')
+  const st2 = new SqliteStore({ path: join(dir, 'store.db') })
+  await st2.load()
+  const g = st2.getHealth('good')
+  assert.equal(g.ok, 3); assert.equal(g.avgMs, 120); assert.equal(g.cooldownUntil, '2026-01-02T00:00:00Z')
+  const d = st2.getHealth('dirty')
+  assert.equal(d.ok, 0); assert.equal(d.fail, 0); assert.equal(d.failStreak, 0) // 脏数值归零非透传
+  assert.equal(d.avgMs, undefined); assert.equal(d.cooldownUntil, undefined); assert.equal(d.lastError, undefined)
+  assert.equal(st2.getHealth('notobj'), undefined); assert.equal(st2.getHealth('nul'), undefined)
+  // 整体非对象形状：health='str' 时丢弃——health getter 惰性重建 {}，setHealth 不再 TypeError
+  ins.run('health', '"str"')
+  const st3 = new SqliteStore({ path: join(dir, 'store.db') })
+  await st3.load()
+  assert.equal(st3.getHealth('anything'), undefined)
+  st3.setHealth('x', { ok: 1, fail: 0, failStreak: 0 }) // 不抛
+  assert.equal(st3.getHealth('x').ok, 1)
+})
+
+test('sql: setHealth __proto__ 源 id——own 属性落库不换原型（audit-r16）', async () => {
+  const { st, dir } = await mk()
+  const h = { ok: 2, fail: 1, failStreak: 1, avgMs: 50, lastError: 'e' }
+  st.setHealth('__proto__', h)
+  // 修复前：healthObj['__proto__']=h 触发原型 setter——原型被换成 health 形对象、own 属性不存在
+  assert.equal(Object.getPrototypeOf(st.health), Object.prototype)
+  assert.ok(Object.prototype.hasOwnProperty.call(st.health, '__proto__'))
+  assert.equal(st.getHealth('__proto__'), h)
+  // 全局 Object.prototype 未被污染
+  assert.equal({}.ok, undefined)
+  // save→load 往返：own __proto__ 键经 JSON 序列化保留，coerceHealthMap defineProperty 读回
+  await st.save()
+  const { SqliteStore } = await import('../lib/core/sqlite-store.js')
+  const st2 = new SqliteStore({ path: join(dir, 'store.db') })
+  await st2.load()
+  const h2 = st2.getHealth('__proto__')
+  assert.equal(h2.ok, 2); assert.equal(h2.failStreak, 1); assert.equal(h2.lastError, 'e')
+})
