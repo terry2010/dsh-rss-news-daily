@@ -14,6 +14,11 @@ import { homedir } from 'node:os'
 import { execSync } from 'node:child_process'
 
 const profile = process.argv[2] || 'desktop'
+// profile 名进路径拼接：限白名单字符，防 '../' 穿越到 ~/.dsh 之外（rmSync target 是递归删）
+if (!/^[A-Za-z0-9_-]+$/.test(profile)) {
+  console.error(`非法 profile 名: ${profile}（仅允许字母/数字/_/-）`)
+  process.exit(1)
+}
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const profileDir = join(homedir(), '.dsh', 'profiles', profile)
 const target = join(profileDir, 'node_modules', 'dsh-rss-news-daily')
