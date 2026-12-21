@@ -344,7 +344,9 @@ const INDEX_FILE = 'index.json'
 
 export async function readTopicsIndex(digestsDir: string): Promise<TopicMeta[]> {
   try {
-    const raw: unknown = JSON.parse(await readFile(join(topicsDirOf(digestsDir), INDEX_FILE), 'utf8'))
+    // 剥 BOM：外部编辑器另存 index.json 带 \uFEFF 时 JSON.parse 抛错→空索引——
+    // 专题在 UI 全隐且后续写盘会把空索引固化（audit-r18）
+    const raw: unknown = JSON.parse((await readFile(join(topicsDirOf(digestsDir), INDEX_FILE), 'utf8')).replace(/^\uFEFF/, ''))
     const list = Array.isArray(raw)
       ? raw
       : (raw && typeof raw === 'object' && Array.isArray((raw as { topics?: unknown }).topics)

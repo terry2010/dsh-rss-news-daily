@@ -157,7 +157,8 @@ export class PrefsStore {
   load(): void {
     if (!existsSync(this.path)) return
     try {
-      this.prefs = normalizePrefs(JSON.parse(readFileSync(this.path, 'utf8')))
+      // 剥 BOM：外部编辑器另存可能带 \uFEFF——JSON.parse 抛错会让偏好静默回默认
+      this.prefs = normalizePrefs(JSON.parse(readFileSync(this.path, 'utf8').replace(/^\uFEFF/, '')))
     } catch (e) {
       this.log.warn(`prefs at ${this.path} unreadable; using defaults (${String(e)})`)
     }

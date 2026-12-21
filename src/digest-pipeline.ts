@@ -902,7 +902,7 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
   const indexFile = join(opts.digestsDir, 'index.json')
   let index: Array<{ date: string; items: number; degraded: boolean; note: string }> = []
   try {
-    const parsed: unknown = JSON.parse(await readFile(indexFile, 'utf8'))
+    const parsed: unknown = JSON.parse((await readFile(indexFile, 'utf8')).replace(/^\uFEFF/, '')) // BOM 会让 parse 抛错→历史索引被当首跑清空
     // index.json 是本地可写数据（手改/损坏/旧版）：非数组或条目缺 date 字符串时
     // findIndex/sort 的 .date.localeCompare 抛 TypeError——日报文件已写完才炸，
     // 此后每天重跑都在同一位置失败直到手工修（audit-r17）。逐条归一而非整体丢弃

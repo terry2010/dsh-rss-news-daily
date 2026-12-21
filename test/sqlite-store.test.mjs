@@ -414,3 +414,14 @@ test('sql: setHealth __proto__ 源 id——own 属性落库不换原型（audit-
   const h2 = st2.getHealth('__proto__')
   assert.equal(h2.ok, 2); assert.equal(h2.failStreak, 1); assert.equal(h2.lastError, 'e')
 })
+
+test('sql: NDJSON 导入容忍 BOM 首行——不再静默丢首条（audit-r18）', async () => {
+  const { st, dir } = await mk()
+  const f = join(dir, 'bom.ndjson')
+  const lines = [mkItem('b1'), mkItem('b2')].map((d) => JSON.stringify({ type: 'item', data: d }))
+  writeFileSync(f, '﻿' + lines.join('\n') + '\n') // ﻿=U+FEFF BOM
+  const c = await st.importNdjson(f, join(dir, 'digests'))
+  assert.equal(c.items, 2)    // 旧实现：首行 \uFEFF→JSON.parse 抛错→skipped，只进 1 条
+  assert.equal(c.skipped, 0)
+  assert.equal(st.count(), 2)
+})

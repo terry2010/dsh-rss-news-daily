@@ -383,7 +383,7 @@ export class SqliteStore {
     let legacySources: FeedSource[] = []
     if (!existsSync(this.path) && existsSync(legacy)) {
       try {
-        const raw = JSON.parse((await import('node:fs')).readFileSync(legacy, 'utf8')) as { sources?: FeedSource[] }
+        const raw = JSON.parse((await import('node:fs')).readFileSync(legacy, 'utf8').replace(/^\uFEFF/, '')) as { sources?: FeedSource[] } // BOM 会让 parse 抛错→sources 静默不迁移
         legacySources = raw.sources ?? []
       } catch { /* 解析失败也无妨——不迁移 */ }
       renameSync(legacy, `${legacy}.migrated`)
@@ -1147,7 +1147,8 @@ export class SqliteStore {
       for await (const line of rl) {
         if (!line.trim()) continue
         let o: { type?: string; day?: string; kind?: string; rel?: string; data?: unknown }
-        try { o = JSON.parse(line) as typeof o } catch { counts.skipped++; continue }
+        // BOM（Windows 编辑器/Excel 导出常见）：JSON.parse 不认 \uFEFF——首行静默丢记录，逐行剥
+        try { o = JSON.parse(line.charCodeAt(0) === 0xFEFF ? line.slice(1) : line) as typeof o } catch { counts.skipped++; continue }
         try {
           if (o.type === 'item' && o.data) {
             const it = coerceItemData(o.data)
