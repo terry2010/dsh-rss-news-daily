@@ -36,7 +36,9 @@ export declare function parseXml(xml: string): XmlEl;
  * @throws {FeedParseError} when the document is not a recognizable feed.
  */
 export declare function parseFeedDocument(body: string): ParsedFeed;
-/** HTML/XML sanitization helper: strip tags and collapse whitespace. */
+/** HTML/XML sanitization helper: strip tags and collapse whitespace.
+ *  标签类必须排除 '<' 自身（/<[^<>]*>/）——/<[^>]*>/ 在全 '<' 输入上是 O(n²) 回溯：
+ *  每个 '<' 都向后扫到串尾找 '>'，200KB 恶意 feed 即可冻住事件循环数分钟（audit-r7 ReDoS）。 */
 export declare function stripHtml(html: string): string;
 export declare function stripLeadStub(text: string): string;
 /** "短正文"判定：汉字数 ≤ zh 且 英文单词数 ≤ en ——两种口径都短才算可疑（默认 10 字 / 6 词） */

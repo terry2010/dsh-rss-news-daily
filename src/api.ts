@@ -92,6 +92,9 @@ export function sameSite(req: Req): boolean {
 /** 日历日 key 白名单（audit P2）：day 进文件路径前必须过它，防 ../ 穿越 */
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 
+/** decodeURIComponent 对残缺 % 序列抛 URIError——路由 id 解码失败按"不存在"处理而非 500（audit-r7） */
+const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
+
 export interface ApiDeps {
   store: StoreLike
   prefs: PrefsStore
@@ -324,7 +327,7 @@ export function apiBriefTypes(deps: ApiDeps) {
       saveBriefTypes(deps, [...resolvedBriefTypes(deps), type])
       return sendJson(res, 200, { ok: true, type: { ...type, scheduleText: briefScheduleText(type) } })
     }
-    const id = decodeURIComponent(sub || '')
+    const id = safeDecode(sub || '')
     if (!id) return sendJson(res, 404, { ok: false, error: 'not found' })
     const types = resolvedBriefTypes(deps)
     const idx = types.findIndex((t) => t.id === id)
@@ -461,7 +464,7 @@ export function apiSources(deps: ApiDeps) {
         return sendJson(res, 400, { ok: false, error: String((e as Error)?.message || e) })
       }
     }
-    const id = decodeURIComponent((sub || '').split('?')[0])
+    const id = safeDecode((sub || '').split('?')[0])
     if (method === 'PATCH') {
       const body = await readBody(req) as { enabled?: boolean; title?: string; action?: string; summarize?: boolean; category?: string; proxy?: string | boolean | null; cooldownHours?: number | null; score?: boolean; translate?: boolean; brief?: boolean; digest?: boolean }
       if (body.action === 'restore') {

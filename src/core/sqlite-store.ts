@@ -164,7 +164,9 @@ const coerceItemData = (v: unknown): FeedItem | undefined => {
   const str = (x: unknown): string => (typeof x === 'string' ? x : '')
   const num = (x: unknown): number | null => (typeof x === 'number' && Number.isFinite(x) ? x : null)
   const ts = (x: unknown): string =>
-    typeof x === 'string' ? x : (typeof x === 'number' && Number.isFinite(x) ? new Date(x).toISOString() : '')
+    // |x|<=8.64e15 是 Date 有效范围——越界的有限数也会让 toISOString 抛 RangeError（audit-r7）
+    typeof x === 'string' ? x
+      : (typeof x === 'number' && Number.isFinite(x) && Math.abs(x) <= 8.64e15 ? new Date(x).toISOString() : '')
   const strArr = (x: unknown): string[] | undefined =>
     Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : undefined
   const st = typeof o.state === 'object' && o.state !== null ? o.state as Record<string, unknown> : {}

@@ -21,12 +21,22 @@ import {
   apiItems, apiArchive, apiDigest, apiBriefTypes, apiBriefs, apiFeedback,
   apiSources, apiTopics, apiOpml, apiPrefs, apiLlm, readBody,
 } from './api.js'
-import { zonedDayKey } from './core/time.js'
+import { zonedDayKey, isValidDayKey } from './core/time.js'
 import { loopDetectStatus } from './dsh-llm.js'
 import { backupDirOf, runBackupZip, stageRestore, type BackupStore } from './backup.js'
 import { parseTune } from './core/tune.js'
 
 const NS = '/api/rss-news-daily'
+
+/** exports/ 留存：自动导出产物（store-*.db 快照可达 GB 级）无界增长——
+    每次导出后只留最新 10 个同前缀文件（audit-r7）。文件名带时间戳，字典序即新→旧。 */
+const EXPORT_KEEP = 10
+async function pruneExports(dir: string): Promise<void> {
+  const names = (await readdir(dir).catch(() => [] as string[]))
+    .filter((n) => /^(rss-export-|store-|dsh-rss-news-daily-sources-)/.test(n))
+    .sort().reverse()
+  for (const old of names.slice(EXPORT_KEEP)) await rm(join(dir, old), { force: true }).catch(() => {})
+}
 
 /** connection.fetch 的最小结构类型——不依赖未发布的宿主内部包。 */
 interface ConnectionFetchRoute {
@@ -242,6 +252,7 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
     await mkdir(dir, { recursive: true })
     const file = join(dir, `dsh-rss-news-daily-sources-${new Date().toISOString().slice(0, 10)}.opml`)
     await writeFile(file, await deps.svc.exportOpml(), 'utf8')
+    await pruneExports(dir).catch(() => {})
     r.statusCode = 200; r.setHeader('content-type', 'application/json; charset=utf-8')
     r.end(JSON.stringify({ ok: true, path: file }))
   }))
@@ -493,7 +504,8 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
 
   reg('/digest-run', ['POST'], direct(async (q, r) => {
     const body = await readBody(q) as { force?: boolean; day?: string; peakBypass?: boolean }
-    const day = /^\d{4}-\d{2}-\d{2}$/.test(body?.day || '') ? body!.day : undefined
+    // 形合法非真实日（2025-13-45）会让 runDailyDigest 的 zonedDayBounds/toISOString 抛 RangeError——任务白跑一场
+    const day = body?.day && isValidDayKey(body.day) ? body.day : undefined
     // fire-and-forget：大 digestItems 下 LLM 全链路远超 HTTP 请求超时，
     // 改为立即返回 + 前端轮询 /digest-progress 收尾；peakBypass=高峰「仍执行」
     deps.runDigest(!!body?.force, day, { peakBypass: body?.peakBypass === true }).catch(() => { /* 错误经 progress/degraded 可见 */ })
@@ -516,8 +528,9 @@ export function mountConnApi(conn: ConnectionLike, deps: ApiDeps): () => void {
       const scope = (u.searchParams.get('scope') || 'all') as 'all' | 'items' | 'digests'
       const dir = join(dirname(deps.store.path), 'exports')
       const file = join(dir, kind === 'db' ? `store-${Date.now()}.db` : `rss-export-${Date.now()}.ndjson`)
-      if (kind === 'db') { st.snapshot!(file); r.statusCode = 200; r.end(JSON.stringify({ ok: true, file })); return }
+      if (kind === 'db') { st.snapshot!(file); await pruneExports(dir).catch(() => {}); r.statusCode = 200; r.end(JSON.stringify({ ok: true, file })); return }
       const n = await st.exportNdjson(file, deps.digestsDir, scope)
+      await pruneExports(dir).catch(() => {})
       r.statusCode = 200; r.end(JSON.stringify({ ok: true, file, items: n }))
     }, { url: `/api/export?${qs}`, body: reqBody })
   })

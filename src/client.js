@@ -74,7 +74,7 @@
               }, [])
               return h('iframe', {
                 ref,
-                src: `${readerUrl}?theme=${themeName()}${wantKind ? `&kind=${wantKind}` : ''}`,
+                src: `${readerUrl}?theme=${themeName()}${wantKind ? `&kind=${encodeURIComponent(wantKind)}` : ''}`,
                 style: { width: '100%', height: '100%', border: 'none', background: 'transparent' },
                 title: '新闻精选',
               })

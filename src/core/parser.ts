@@ -372,10 +372,12 @@ export function parseFeedDocument(body: string): ParsedFeed {
   }
 }
 
-/** HTML/XML sanitization helper: strip tags and collapse whitespace. */
+/** HTML/XML sanitization helper: strip tags and collapse whitespace.
+ *  标签类必须排除 '<' 自身（/<[^<>]*>/）——/<[^>]*>/ 在全 '<' 输入上是 O(n²) 回溯：
+ *  每个 '<' 都向后扫到串尾找 '>'，200KB 恶意 feed 即可冻住事件循环数分钟（audit-r7 ReDoS）。 */
 export function stripHtml(html: string): string {
   return decodeEntities(html)
-    .replace(/<[^>]*>/g, ' ')
+    .replace(/<[^<>]*>/g, ' ')
     .replace(/&nbsp;/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim()

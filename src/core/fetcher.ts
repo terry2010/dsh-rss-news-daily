@@ -65,7 +65,7 @@ function pickDecoder(contentType: string | null, head: Uint8Array): InstanceType
   if (header !== null) encoding = header[1]
   if (encoding === undefined) {
     const probe = new TextDecoder().decode(head)
-    const declaration = /<\?xml[^>]*encoding\s*=\s*["']([a-zA-Z0-9._-]+)["']/.exec(probe)
+    const declaration = /<\?xml[^<>]*encoding\s*=\s*["']([a-zA-Z0-9._-]+)["']/.exec(probe)
     if (declaration !== null) encoding = declaration[1]
   }
   if (encoding === undefined) encoding = 'utf-8'
