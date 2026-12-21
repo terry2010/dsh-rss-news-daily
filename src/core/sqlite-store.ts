@@ -187,6 +187,48 @@ const coerceItemData = (v: unknown): FeedItem | undefined => {
   } as FeedItem
 }
 
+/** 不可信源行归一化（NDJSON 导入/库内脏行/老 JSON 迁移共用）：
+    cooldownHours/weight 进算术与乘法——字符串/对象会产 NaN；
+    recordHealth 的 cooldownUntil 遇 NaN 抛 RangeError，整轮抓取当场夭折（audit-r8）。
+    ...o 保留未知字段（前向兼容），只覆盖已知字段的类型。 */
+const coerceSourceData = (v: unknown): FeedSource | undefined => {
+  if (typeof v !== 'object' || v === null) return undefined
+  const o = v as Record<string, unknown>
+  const url = typeof o.url === 'string' ? o.url : ''
+  const method = typeof o.method === 'string' && o.method ? o.method : 'direct'
+  // direct 源必须 http(s)（fetcher SSRF 闸只放行这两种协议）；
+  // method!=='direct' 的伴随插件源 url 只是 adapter 的定位符，可为自定义 scheme——
+  // 一刀切 http(s) 会让金十/cls 这类源的导出→导入往返丢源（audit-r8 修正 r6 口径）
+  if (!url || (method === 'direct' && !/^https?:\/\//i.test(url))) return undefined
+  const posNum = (x: unknown): number | undefined =>
+    (typeof x === 'number' && Number.isFinite(x) && x > 0 ? x : undefined)
+  const strOrUndef = (x: unknown): string | undefined => (typeof x === 'string' && x !== '' ? x : undefined)
+  const boolOrUndef = (x: unknown): boolean | undefined => (typeof x === 'boolean' ? x : undefined)
+  return {
+    ...o,
+    id: strOrUndef(o.id) ?? url,
+    url,
+    title: typeof o.title === 'string' && o.title ? o.title : url,
+    enabled: o.enabled !== false,
+    addedAt: typeof o.addedAt === 'string' && o.addedAt ? o.addedAt : new Date().toISOString(),
+    category: typeof o.category === 'string' && o.category ? o.category : '科技',
+    tier: (o.tier === 1 || o.tier === 2 || o.tier === 3 ? o.tier : 3) as 1 | 2 | 3,
+    lang: (o.lang === 'zh' || o.lang === 'en' ? o.lang : 'en') as 'zh' | 'en',
+    method,
+    provider: strOrUndef(o.provider),
+    builtin: o.builtin === true,
+    weight: posNum(o.weight) ?? 1,
+    summarize: o.summarize !== false,
+    stream: o.stream === true,
+    score: boolOrUndef(o.score),
+    translate: boolOrUndef(o.translate),
+    brief: boolOrUndef(o.brief),
+    digest: boolOrUndef(o.digest),
+    proxy: (typeof o.proxy === 'string' || typeof o.proxy === 'boolean' ? o.proxy : undefined) as string | boolean | undefined,
+    cooldownHours: posNum(o.cooldownHours),
+  } as FeedSource
+}
+
 export interface SqliteStoreOptions {
   path: string            // .db 路径
   /** 数量上限：数字或实时读取函数（偏好覆盖走后者，改设置即生效） */
@@ -362,7 +404,13 @@ export class SqliteStore {
     const srcRows = this.db.prepare('SELECT data FROM sources').all() as Row[]
     this.srcList = []
     for (const r of srcRows) {
-      try { this.srcList.push(JSON.parse(r.data as string) as FeedSource) }
+      try {
+        // 读路径同样过归一化：修复前写入的脏行（cooldownHours:"abc" 等）在此收敛，
+        // 不然每次启动都把毒源放回内存（audit-r8）
+        const s = coerceSourceData(JSON.parse(r.data as string))
+        if (s) this.srcList.push(s)
+        else this.log.warn(`sources row skipped (invalid source data)`)
+      }
       catch (e) { this.log.warn(`sources row skipped (corrupt json, id unknown): ${e instanceof Error ? e.message : e}`) }
     }
     for (const ls of legacySources) if (!this.srcList.find((s) => s.url === ls.url)) this.addSource(ls)
@@ -632,10 +680,14 @@ export class SqliteStore {
   getHealth(id: string) { return this.health[id] }
 
   addSource(source: FeedSource): void {
+    // 写入侧归一化：import/迁移/API PATCH 都可能带脏字段——cooldownHours/weight
+    // 进算术会产 NaN（recordHealth 遇 NaN 抛 RangeError 拖死整轮抓取，audit-r8）
+    const s = coerceSourceData(source)
+    if (!s) { this.log.warn(`addSource skipped: invalid source url/method`); return }
     this.db.prepare('INSERT OR REPLACE INTO sources (id,url,data) VALUES (?,?,?)')
-      .run(source.id, source.url, JSON.stringify(source))
-    const i = this.srcList.findIndex((s) => s.id === source.id)
-    if (i >= 0) this.srcList[i] = source; else this.srcList.push(source)
+      .run(s.id, s.url, JSON.stringify(s))
+    const i = this.srcList.findIndex((x) => x.id === s.id)
+    if (i >= 0) this.srcList[i] = s; else this.srcList.push(s)
   }
 
   /** 只删源行不动条目（save() 不写 sources 表——源变更的持久化全走即时 SQL 通道） */
@@ -1035,13 +1087,12 @@ export class SqliteStore {
             if (it) batch.push(itemToRow(it) as (string | number | null)[])
             else counts.skipped++
           }
-          // 源同样不可信：url 必须 http(s) 字符串——javascript:/file:/缺 url 的源
-          // 进来只会在每轮抓取空转报错，还可能撞内置目录造成混乱（audit-r6）
+          // 源同样不可信：过 coerceSourceData——direct 源限 http(s)，method 源放行自定义
+          // scheme（伴随插件定位符）；cooldownHours/weight 等脏字段在归一化时收敛（audit-r8）
           else if (o.type === 'source' && o.data) {
-            const src = o.data as FeedSource
-            const urlOk = typeof src?.url === 'string' && /^https?:\/\//i.test(src.url)
-            if (urlOk && !this.srcList.find((x) => x.url === src.url)) { this.addSource(src); counts.sources++ }
-            else if (!urlOk) counts.skipped++ // url 已存在属幂等重导，不算 skipped
+            const cs = coerceSourceData(o.data)
+            if (cs && !this.srcList.find((x) => x.url === cs.url)) { this.addSource(cs); counts.sources++ }
+            else if (!cs) counts.skipped++ // url 已存在属幂等重导，不算 skipped
           }
           else if (o.type === 'digest' && o.data !== undefined) {
             // rel 优先（新格式含 briefs/ 前缀）；day+kind 是旧导出格式的兼容推导。

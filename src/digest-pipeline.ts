@@ -379,7 +379,10 @@ export async function appendHourlyBrief(opts: {
   try { body = await readFile(file, 'utf8') } catch { /* 新文件 */ }
   if (body.startsWith(head)) body = body.slice(head.length)
   const marker = `## ${opts.time} ${secName}`
-  if (opts.keepExisting && body.indexOf(marker) >= 0) { // 峰内快报已是 AI 正式质量——槽位任务低峰不重写（早退连概括调用都省）
+  // 行首锚定（audit-r8）：裸 indexOf 会命中条目行内的同名子串——feed 标题含
+  // "## 14:00 时段快报" 时切片点落在行中，前缀被截断、文件结构损坏
+  const markerAt = body.startsWith(marker) ? 0 : (() => { const i = body.indexOf(`\n${marker}`); return i < 0 ? -1 : i + 1 })()
+  if (opts.keepExisting && markerAt >= 0) { // 峰内快报已是 AI 正式质量——槽位任务低峰不重写（早退连概括调用都省）
     log.info(`hourly brief ${opts.time}: 同刻已有节，keepExisting 跳过重写`)
     return 0
   }
@@ -474,11 +477,10 @@ export async function appendHourlyBrief(opts: {
   }
   const section = lines.join('\n').trimEnd() + '\n'
   // 幂等：同刻已存在则替换该节（到下一个 ## 或文件尾），否则插到最前（新快报在上）
-  const idx = body.indexOf(marker)
-  if (idx >= 0) {
-    const rest = body.slice(idx + marker.length)
+  if (markerAt >= 0) {
+    const rest = body.slice(markerAt + marker.length)
     const nextH = rest.indexOf('\n## ')
-    body = body.slice(0, idx) + section + (nextH >= 0 ? rest.slice(nextH + 1) : '')
+    body = body.slice(0, markerAt) + section + (nextH >= 0 ? rest.slice(nextH + 1) : '')
   } else {
     body = section + body
   }
@@ -578,14 +580,18 @@ function pickFinal(items: FeedItem[], opts: DigestPipelineOptions): FeedItem[] {
   const ranked = [...items].sort((a, b) => (keyOf(b) - keyOf(a)) || (b.score ?? 0) - (a.score ?? 0))
   const picked: FeedItem[] = []
   const overflow: FeedItem[] = []
-  const perTopic: Record<string, number> = {}
+  // Map 而非裸对象：item.topic 来自 feed 分类——'__proto__'/'constructor' 会读到
+  // Object.prototype（计数恒为对象→比较失效）且赋值被 __proto__ setter 吞掉，
+  // 该主题配额永远绕过（audit-r8，与 r2 scorer 同款原型键面）
+  const perTopic = new Map<string, number>()
   for (const it of ranked) {
     if ((it.score ?? 0) <= -0.5) continue // 屏蔽/隐藏
     if (it.llmScore != null && it.llmScore < minScore) continue // 评过且未达标才过滤
     const topic = it.topic || '综合'
-    if (opts.perTopicLimit > 0 && (perTopic[topic] || 0) >= opts.perTopicLimit) { overflow.push(it); continue }
+    const tCnt = perTopic.get(topic) ?? 0
+    if (opts.perTopicLimit > 0 && tCnt >= opts.perTopicLimit) { overflow.push(it); continue }
     picked.push(it)
-    perTopic[topic] = (perTopic[topic] || 0) + 1
+    perTopic.set(topic, tCnt + 1)
     if (picked.length >= opts.digestItems) break
   }
   // 主题配额用完后仍不足 N：溢出项按序补齐（宁可满员不空缺——与 scoreAndSelect 原语义一致）
@@ -613,7 +619,12 @@ async function itemSummaries(
       if (!item) return
       try {
         // v2：分类定制 + JSON 结构化块（bg/point/takeaway）；解析失败回退纯文本 aiSummary
-        const catPrompt = opts.categoryPrompts?.[item.topic || ''] || DEFAULT_CAT_PROMPTS[item.topic || ''] || DEFAULT_CAT_PROMPTS['综合']
+        // hasOwn 兜底：item.topic 是 feed 分类——'__proto__'/'constructor' 会命中原型链
+        // 继承值（对象/函数真值）混进 prompt（audit-r8，与 r2 scorer 同款口径）
+        const catTopic = item.topic || ''
+        const catPrompt = (opts.categoryPrompts && Object.hasOwn(opts.categoryPrompts, catTopic) ? opts.categoryPrompts[catTopic] : undefined)
+          || (Object.hasOwn(DEFAULT_CAT_PROMPTS, catTopic) ? DEFAULT_CAT_PROMPTS[catTopic] : undefined)
+          || DEFAULT_CAT_PROMPTS['综合']
         const text = await client.generateText({
           system: `你是资深新闻编辑。针对这条新闻重写短标题并写三块，严格只输出 JSON {"title":"重写标题（≤15词/等价短句，去标题党，保留产品名与关键变化）","summary":"核心事实：变了什么、对谁（区分厂商宣称与已交付能力，1-2句）","background":"读懂这条需要的前提概念或前情（1句）","impact":"${catPrompt}（具体后果，一句话）"}，不要解释、不要代码块围栏。`,
           prompt: `标题：${item.title}\n来源：${sourcesById.get(item.sourceId)?.title ?? item.sourceId}\n分类：${item.topic || '综合'}\n摘要：${truncateCodePoints(item.summary || item.content || '', 500)}`,
@@ -827,7 +838,8 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
   for (const it of picked) {
     const zh = zhTitleOf(it).trim()
     const orig = (it.title || '').trim()
-    if (!zh || zh === orig) continue
+    // orig 空串时 indexOf('')=0 会把链接塞到文首（audit-r8）；zh 空/同题跳过照旧
+    if (!zh || !orig || zh === orig) continue
     const url = safeLinkUrl(it.link)
     const tip = orig.replace(/"/g, "'").replace(/\s+/g, ' ')
     const mk = url ? `[${zh.replace(/[\[\]]/g, ' ')}](${url} "${tip}")` : zh

@@ -100,14 +100,16 @@ export function toFeedSource(raw: {
     tier: (raw.tier === 1 || raw.tier === 2 || raw.tier === 3 ? raw.tier : 3) as 1 | 2 | 3,
     lang: raw.lang || 'en',
     method: raw.method || 'direct',
-    provider: raw.provider,
+    provider: typeof raw.provider === 'string' && raw.provider ? raw.provider : undefined,
     builtin: raw.builtin === true,
     weight: 1,
     summarize: raw.summarize !== false,
     stream: raw.stream === true,
     score: raw.score, translate: raw.translate, brief: raw.brief, digest: raw.digest,
-    proxy: raw.proxy,
-    cooldownHours: raw.cooldownHours,
+    proxy: typeof raw.proxy === 'string' || typeof raw.proxy === 'boolean' ? raw.proxy : undefined,
+    // 冷却小时数只收有限正数——脏值（导入/NAN）会让 recordHealth 的冷却计算抛 RangeError（audit-r8）
+    cooldownHours: typeof raw.cooldownHours === 'number' && Number.isFinite(raw.cooldownHours) && raw.cooldownHours > 0
+      ? raw.cooldownHours : undefined,
     health: emptyHealth(),
   }
 }
@@ -182,7 +184,11 @@ function recordHealth(src: FeedSource, ok: boolean, ms: number, err: string | un
     h.lastError = (/<\/[a-zA-Z]+>/i.test(rawErr) || rawErr.trimStart().startsWith('<')
       ? rawErr.replace(/<[^<>]+>/g, ' ') : rawErr).replace(/\s+/g, ' ').trim().slice(0, 200)
     if (h.failStreak >= HEALTH_FAIL_COOLDOWN_STREAK) {
-      h.cooldownUntil = new Date(now.getTime() + (src.cooldownHours ? src.cooldownHours * 3600e3 : COOLDOWN_MS)).toISOString()
+      // cooldownHours 可能带脏值（导入/API PATCH 未归一化的历史数据）：NaN 会让
+    // new Date(NaN).toISOString() 抛 RangeError——在 catch 块里再抛会掐死整轮抓取（audit-r8）
+    const coolH = typeof src.cooldownHours === 'number' && Number.isFinite(src.cooldownHours) && src.cooldownHours > 0
+      ? src.cooldownHours : 0
+    h.cooldownUntil = new Date(now.getTime() + (coolH > 0 ? coolH * 3600e3 : COOLDOWN_MS)).toISOString()
     }
   }
 }
@@ -457,16 +463,22 @@ export async function updateSource(store: StoreLike, urlOrId: string, patch: {
       existing.url = newUrl; existing.id = newId!
       void store.deleteSourceRow?.(oldId) // 旧 id 行变孤儿——sqlite 下不换就会 duplicate
     }
-    if (patch.title !== undefined) existing.title = patch.title
-    if (patch.category !== undefined) existing.category = patch.category
-    if (patch.enabled !== undefined) existing.enabled = patch.enabled
-    if (patch.summarize !== undefined) existing.summarize = patch.summarize
-    if (patch.proxy !== undefined) (existing as { proxy?: string | boolean }).proxy = patch.proxy === null ? undefined : patch.proxy
-    if (patch.cooldownHours !== undefined) (existing as { cooldownHours?: number }).cooldownHours = patch.cooldownHours === null ? undefined : patch.cooldownHours
-    if (patch.score !== undefined) existing.score = patch.score
-    if (patch.translate !== undefined) existing.translate = patch.translate
-    if (patch.brief !== undefined) existing.brief = patch.brief
-    if (patch.digest !== undefined) existing.digest = patch.digest
+    // PATCH 字段类型收敛（audit-r8）：JSON body 可塞非预期类型——cooldownHours:"abc"
+    // 会让 recordHealth 的冷却计算产 NaN→RangeError；布尔位收字符串会真值误判
+    if (typeof patch.title === 'string') existing.title = patch.title
+    if (typeof patch.category === 'string') existing.category = patch.category
+    if (typeof patch.enabled === 'boolean') existing.enabled = patch.enabled
+    if (typeof patch.summarize === 'boolean') existing.summarize = patch.summarize
+    if (patch.proxy === null || typeof patch.proxy === 'string' || typeof patch.proxy === 'boolean') {
+      (existing as { proxy?: string | boolean }).proxy = patch.proxy === null ? undefined : patch.proxy
+    }
+    if (patch.cooldownHours === null || (typeof patch.cooldownHours === 'number' && Number.isFinite(patch.cooldownHours) && patch.cooldownHours > 0)) {
+      (existing as { cooldownHours?: number }).cooldownHours = patch.cooldownHours === null ? undefined : patch.cooldownHours
+    }
+    if (typeof patch.score === 'boolean') existing.score = patch.score
+    if (typeof patch.translate === 'boolean') existing.translate = patch.translate
+    if (typeof patch.brief === 'boolean') existing.brief = patch.brief
+    if (typeof patch.digest === 'boolean') existing.digest = patch.digest
     store.addSource(existing) // upsert 写穿透——sqlite save() 不落 sources 表
   } else if (newUrl && builtin) {
     // 改内置源的 URL：旧 url 置停用（否则内置默认会再抓旧址）+ 新 url 落 override

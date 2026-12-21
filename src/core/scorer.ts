@@ -29,6 +29,9 @@ const DAY_MS = 86400e3
 
 function freshness(item: FeedItem, now: Date): number {
   const t = new Date(item.publishedAt || item.fetchedAt).getTime()
+  // 非法时间串（导入条目未过 parser 的 normalizeDate）→ NaN 会让整条 score 变 NaN、
+  // 排序比较失效——按最旧处理（freshness 0）而非传播 NaN（audit-r8）
+  if (!Number.isFinite(t)) return 0
   const ageH = Math.max(0, (now.getTime() - t) / 3600e3)
   return Math.pow(0.5, ageH / 24) // 24h 半衰
 }
@@ -36,9 +39,11 @@ function freshness(item: FeedItem, now: Date): number {
 function sourceScore(src: FeedSource | undefined, prefs: Prefs): number {
   if (!src) return 0.5
   const base = TIER_SCORE[src.tier] ?? 0.45
+  // weight 可能带脏值（历史导入/手改库）：非有限正数会让整条 score 变 NaN（audit-r8）
+  const w = typeof src.weight === 'number' && Number.isFinite(src.weight) && src.weight > 0 ? src.weight : 1
   // hasOwn 兜底：item.topic 可来自 feed 分类（__proto__/constructor 等原型键会读到
   // Object.prototype → NaN 分数）；src.id 是规范化 URL 实际安全，统一口径顺手加固
-  return base * (src.weight ?? 1) * (Object.hasOwn(prefs.sourceWeight, src.id) ? prefs.sourceWeight[src.id]! : 1)
+  return base * w * (Object.hasOwn(prefs.sourceWeight, src.id) ? prefs.sourceWeight[src.id]! : 1)
 }
 
 function prefScore(item: FeedItem, prefs: Prefs, reasons: string[]): number {

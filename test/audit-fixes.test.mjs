@@ -389,3 +389,87 @@ test('audit-r4: queryItems FTS q 含引号/FTS 语法不炸不注入', async () 
   const hit = st.queryItems({ q: 'hello', pageSize: 5 })
   assert.equal(hit.items.length, 1, 'plain term still matches via FTS')
 })
+
+// ---- 16. audit-r8 回归：NaN 冷却/权重、原型键配额、节标记锚定、ReDoS 上界、PATCH 收敛、兜底消毒 ----
+
+test('audit-r8: scorer 非法 publishedAt/fetchedAt 不产 NaN 分数（按最旧处理）', async () => {
+  const { scoreAndSelect } = await import('../lib/core/scorer.js')
+  const items = [
+    mkMdItem('bad', { publishedAt: 'not-a-date', fetchedAt: 'garbage!!', topic: '__proto__' }),
+    mkMdItem('ok', {}),
+  ]
+  const out = scoreAndSelect(items, new Map(), 10, { digestDay: '2026-01-02' })
+  for (const it of out) assert.ok(Number.isFinite(it.score), `score must be finite: ${it.id}=${it.score}`)
+})
+
+test('audit-r8: importNdjson 源行脏字段归一化（cooldownHours/weight/tier 不再带毒入库）', async () => {
+  const { SqliteStore } = await import(core + 'sqlite-store.js')
+  const dir = mkdtempSync(join(tmpdir(), 'rnd-audit-src-'))
+  const st = new SqliteStore({ path: join(dir, 'store.db') })
+  await st.load()
+  const file = join(dir, 'in.ndjson')
+  writeFileSync(file, JSON.stringify({
+    type: 'source',
+    data: { url: 'https://dirty.example/feed', title: 'Dirty', method: 'direct', cooldownHours: 'abc', weight: 'heavy', tier: 9, enabled: 'yes' },
+  }) + '\n')
+  await st.importNdjson(file, join(dir, 'digests'))
+  const s = st.sources.find((x) => x.url === 'https://dirty.example/feed')
+  assert.ok(s, 'dirty source still imports — normalized, not skipped')
+  assert.equal(s.weight, 1, 'non-numeric weight falls back to 1')
+  assert.equal(s.cooldownHours, undefined, 'non-numeric cooldownHours dropped')
+  assert.equal(s.tier, 3, 'out-of-range tier falls back')
+  assert.equal(s.enabled, true, 'non-boolean enabled normalized')
+})
+
+test('audit-r8: appendHourlyBrief 节标记行首锚定——正文行内同名子串不截断文件', async () => {
+  const { appendHourlyBrief } = await import('../lib/digest-pipeline.js')
+  const dir = mkdtempSync(join(tmpdir(), 'rnd-audit-marker-'))
+  mkdirSync(dir, { recursive: true })
+  const file = join(dir, '2026-01-02-hourly.md')
+  writeFileSync(file, '## 08:00 时段快报\n\n> 某条快讯标题里夹带 ## 09:00 时段快报 字样\n\n## 09:00 时段快报\n\n> 旧内容应被替换\n')
+  const n = await appendHourlyBrief({
+    items: [mkMdItem('m1')], sourcesById: new Map([['s1', { title: 'Src' }]]),
+    day: '2026-01-02', time: '09:00', minScore: 0, digestsDir: dir,
+    heuristicScores: true,
+  })
+  assert.equal(n, 1)
+  const md = readFileSync(file, 'utf8')
+  assert.ok(md.includes('夹带 ## 09:00 时段快报 字样'), 'mid-line marker text must survive untouched')
+  assert.ok(!md.includes('旧内容应被替换'), 'real 09:00 section replaced')
+  assert.equal((md.match(/^## 09:00 时段快报/gm) || []).length, 1, 'exactly one line-anchored 09:00 marker')
+})
+
+test('audit-r8: topicExcerpt 全 [ 输入线性完成（引用正则量词已加上界）', async () => {
+  const { topicExcerpt } = await import('../lib/topic-pipeline.js')
+  const hostile = '## 概述\n\n' + '['.repeat(200_000)
+  const t0 = performance.now()
+  const out = topicExcerpt(hostile)
+  const ms = performance.now() - t0
+  assert.ok(ms < 2000, `topicExcerpt took ${Math.round(ms)}ms — must be linear`)
+  assert.equal(typeof out, 'string')
+})
+
+test('audit-r8: updateSource PATCH 非预期类型被忽略（cooldownHours/布尔位不产 NaN）', async () => {
+  const { updateSource } = await import('../lib/service.js')
+  const { Store } = await import('../lib/core/store.js')
+  const st = new Store({ path: join(mkdtempSync(join(tmpdir(), 'rnd-audit-patch-')), 's.json') })
+  await st.load()
+  st.addSource({ id: 'u1', url: 'https://u.example/f', title: 'U', enabled: true, addedAt: '', category: 'AI', tier: 1, lang: 'en', method: 'direct', builtin: false, weight: 1, health: {} })
+  await updateSource(st, 'u1', { cooldownHours: 'abc', enabled: 'yes', score: 'x', title: 42 })
+  const s = st.sources.find((x) => x.id === 'u1')
+  assert.equal(s.cooldownHours, undefined, 'string cooldownHours rejected')
+  assert.equal(s.enabled, true, 'string enabled rejected')
+  assert.equal(s.score, undefined, 'string score rejected')
+  assert.equal(s.title, 'U', 'non-string title rejected')
+})
+
+test('audit-r8: extractiveSummary 敌意 title/summary/link 不产生 md 链接结构', async () => {
+  const { extractiveSummary } = await import('../lib/summarizer.js')
+  const out = extractiveSummary([mkMdItem('e1', {
+    title: `[快讯](${EVIL})`,
+    link: `https://ok.example/[x](${EVIL})`,
+    summary: `详见 [here](${EVIL})`,
+  })], 'zh', 800)
+  assert.ok(!out.includes(']('), `no markdown link syntax may survive: ${out}`)
+  assert.ok(!out.includes('\n##'), 'no heading injection via newlines')
+})

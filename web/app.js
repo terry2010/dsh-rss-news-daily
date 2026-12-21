@@ -37,7 +37,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<
 const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '')
 /** changelog 条目渲染：先整串转义，再把 [文字](http(s)://…) 换成可点链接——
  *  其余文本保持纯转义，链接目标白名单 http/https（与 safeUrl 同口径） */
-const linkify = (s) => esc(s).replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
+const linkify = (s) => esc(s).replace(/\[([^\]]{1,300})\]\((https?:\/\/[^\s)]{1,2000})\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
 
 async function api(path, opts) {
   const res = await fetch(`${API}${path}`, opts)
@@ -203,7 +203,9 @@ $('#btnWideReset')?.addEventListener('click', () => saveWide({})) // 清空 → 
 
 // ---- 条目流 ----
 
+let itemsSeq = 0 // 列表请求序号：静默轮询与翻页/筛选并发时，仅最新一轮允许写 state/DOM
 async function loadItems() {
+  const seq = ++itemsSeq
   const p = new URLSearchParams()
   if ($('#q').value) p.set('q', $('#q').value)
   if (/^\d{4}-\d{2}-\d{2}$/.test($('#day').value.trim())) p.set('day', $('#day').value.trim()) // 非 yyyy-mm-dd 不参与过滤
@@ -222,6 +224,7 @@ async function loadItems() {
     const r = state.archive
       ? await api(`/archive?op=items&year=${state.archYear}&${p}`)
       : await api(`/items?${p}`)
+    if (seq !== itemsSeq) return // 期间有更新的加载接管——丢弃过期响应
     state.items = r.items; state.total = r.totalPending ? -1 : r.total; state.pageSize = r.pageSize
     renderItems()
     // 冷启动预热期 COUNT 未算：首屏先出，后台补查总数（不闪骨架——items 已在）；限次防 warmup 异常时死循环
@@ -229,7 +232,7 @@ async function loadItems() {
       clearTimeout(state.totalRetryT)
       state.totalRetryT = setTimeout(() => { if (state.total < 0) loadItems() }, 900)
     } else if (!r.totalPending) state.totalRetry = 0
-  } catch (e) { $('#itemList').innerHTML = `<p class="err">加载失败: ${esc(e.message)}</p>` }
+  } catch (e) { if (seq === itemsSeq) $('#itemList').innerHTML = `<p class="err">加载失败: ${esc(e.message)}</p>` }
 }
 // 档案按钮可见性：无年库默认隐藏；彩蛋区开关经 sessionStorage 强显（本会话有效，重启即失效）
 function updateArchiveBtn() {
@@ -626,8 +629,10 @@ function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTi
 // ---- 每日精选日报 ----
 
 const dayStr = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+let digestSeq = 0 // 与 topicSeq 同口径：仅最新一轮 loadDigest 允许写 DOM/state（切日/kind/轮询交错时丢弃过期响应）
 async function loadDigest() {
   if (state.digestKind === 'topics') return loadTopicsView() // AI专题走自己的列表/详情分支
+  const seq = ++digestSeq
   const ld = new Date()
   const localDay = dayStr(ld)
   const dv = $('#digestDay').value.trim()
@@ -636,16 +641,19 @@ async function loadDigest() {
   $('#digestView').dataset.kind = state.digestKind // 字号变量按 kind 取（--fz-digest/--fz-hourly）
   try {
     const r = await api(state.digestKind === 'hourly' ? `/briefs?day=${day}&type=${encodeURIComponent(state.briefSel)}` : `/digest?day=${day}`)
+    if (seq !== digestSeq) return
     state.digestRendered = r.markdown
     $('#digestView').className = 'digest'
     $('#digestView').innerHTML = mdLite(r.markdown)
     await injectDigestNavs(day)
   } catch {
+    if (seq !== digestSeq) return
     // 该天无日报但有快报 → 自动切快报展示（同一天的内容优先于跨天回退）
     // 仅限默认进入：用户显式点了「日报」就尊重选择，走"昨天日报→空态"的回退，不跳快报
     if (state.digestKind === 'digest' && !state.kindPinned) {
       try {
         const r = await api(`/briefs?day=${day}&type=all`)
+        if (seq !== digestSeq) return
         state.digestKind = 'hourly'
         $('#digestView').dataset.kind = 'hourly'
         syncKindUI()
@@ -662,6 +670,7 @@ async function loadDigest() {
       const yday = dayStr(y)
       try {
         const r = await api(`/digest?day=${yday}`)
+        if (seq !== digestSeq) return
         $('#digestDay').value = yday
         state.digestRendered = r.markdown
         $('#digestView').innerHTML = mdLite(r.markdown)
@@ -669,6 +678,7 @@ async function loadDigest() {
         return
       } catch { /* 前一天也没有→走空态 */ }
     }
+    if (seq !== digestSeq) return
     state.digestRendered = ''
     $('#digestView').className = 'digest'
     const kindLabel = state.digestKind === 'hourly' ? '快报' : '日报'
@@ -883,8 +893,9 @@ $('#digestView').addEventListener('click', (e) => {
 /** 轻量 Markdown 渲染：h1-h4/列表/引用/粗体/斜体/行内码/链接/横线——覆盖日报全部语法 */
 function mdLite(md) {
   const inline = (t) => esc(t)
-    .replace(/\[([^\]]+)\]\((https?:[^)\s]+?)(?:\s+&quot;(.*?)&quot;)?\)/g, (m, t, u, ti) => `<a href="${u}"${ti ? ` title="${ti}"` : ''} target="_blank" rel="noopener">${t}</a>`)
-    .replace(/\[([^\]]+)\]\((#[^)\s]+?)(?:\s+&quot;(.*?)&quot;)?\)/g, (m, t, u, ti) => `<a href="${u}"${ti ? ` title="${ti}"` : ''}>${t}</a>`)
+    // 量词加上界（audit-r8）：[^\]]+/[^)\s]+? 无界时全 '[' 或长链接垃圾输入是 O(n²) 回溯——浏览器标签页冻结
+    .replace(/\[([^\]]{1,300})\]\((https?:[^)\s]{1,2000}?)(?:\s+&quot;(.*?)&quot;)?\)/g, (m, t, u, ti) => `<a href="${u}"${ti ? ` title="${ti}"` : ''} target="_blank" rel="noopener">${t}</a>`)
+    .replace(/\[([^\]]{1,300})\]\((#[^)\s]{1,200}?)(?:\s+&quot;(.*?)&quot;)?\)/g, (m, t, u, ti) => `<a href="${u}"${ti ? ` title="${ti}"` : ''}>${t}</a>`)
     .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*([^*]+)\*/g, '<em>$1</em>')
     .replace(/`([^`]+)`/g, '<code>$1</code>')
@@ -1071,6 +1082,7 @@ function upgradeTopicRefs(article, md) {
 }
 
 async function loadTopicDetail(id) {
+  const seq = ++topicSeq // 详情也占序号：返回列表/切专题时，在飞的旧详情响应不得覆写
   const dv = $('#digestView')
   dv.className = 'topicwrap'
   const tbar = (m) => `<div class="tbar"><button data-tact="back">‹ 返回列表</button><span class="tbar-r">${m?.status === 'done'
@@ -1080,6 +1092,7 @@ async function loadTopicDetail(id) {
       : (m?.status === 'generating' || m?.status === 'queued') ? `<button data-tact="stop" data-id="${esc(id)}">⏹ ${m.status === 'queued' ? '取消排队' : '停止'}</button>` : ''}</span></div>`
   try {
     const r = await api(`/topics?id=${encodeURIComponent(id)}`)
+    if (seq !== topicSeq) return
     const m = r.meta
     if (r.markdown) {
       const staleNote = m?.status === 'generating' ? '<p class="topic-stalenote">⟳ 正在重新生成——以下为旧版内容，完成后自动刷新</p>'
@@ -1097,7 +1110,7 @@ async function loadTopicDetail(id) {
       dv.innerHTML = `${tbar(m)}<div class="topic-statecard">${st}</div>`
     }
   } catch (e) {
-    dv.innerHTML = `${tbar(null)}<p class="err">加载失败: ${esc(e.message)}</p>`
+    if (seq === topicSeq) dv.innerHTML = `${tbar(null)}<p class="err">加载失败: ${esc(e.message)}</p>`
   }
 }
 
@@ -1332,6 +1345,7 @@ async function tpLoadPage(page) {
   }
 }
 const scheduleTpPreview = debounce(() => { tpPage = 1; tpSrcFilter = null; tpLoadPage(1) }, 400)
+let tpEditSeq = 0 // 弹层编辑态请求序号：新建/重开弹层使在飞的 openTopicEdit 响应作废
 $('#tpPreview').addEventListener('click', (e) => {
   const t = e.target.closest('.tp-tag')
   if (!t) return
@@ -1342,6 +1356,7 @@ $('#tpPreview').addEventListener('click', (e) => {
 $('#tpPager').addEventListener('click', (e) => { const b = e.target.closest('button[data-tppg]'); if (b && !b.disabled) tpLoadPage(+b.dataset.tppg) })
 
 $('#btnTopicNew').addEventListener('click', () => {
+  tpEditSeq++ // 作废在飞的 openTopicEdit——否则慢响应会把新建表单覆写成编辑态
   $('#tpErr').hidden = true; $('#tpPreview').hidden = true; $('#tpPager').hidden = true; $('#btnTpGen').disabled = true
   tpEditId = ''; tpPage = 1; tpSrcFilter = null
   $('#tpTitle').textContent = '新建专题'; $('#btnTpGen').textContent = '生成专题'
@@ -1359,8 +1374,10 @@ $('#btnTopicNew').addEventListener('click', () => {
 })
 // 修改专题：拉 meta 全量预填同一弹层，标题/提交钮切编辑态；sourceIds 空数组=全部源
 async function openTopicEdit(id) {
+  const seq = ++tpEditSeq
   try {
     const r = await api(`/topics?id=${encodeURIComponent(id)}`)
+    if (seq !== tpEditSeq) return // 期间用户已开新建/另一个编辑——丢弃过期响应
     const m = r.meta
     if (!m) return toast('专题不存在或已被删除')
     tpEditId = id; tpPage = 1; tpSrcFilter = null
@@ -1787,14 +1804,17 @@ $('#btnDigestStop').addEventListener('click', async () => {
 
 // ---- 订阅源管理 ----
 
+let srcsSeq = 0 // 源列表请求序号：增删源与抓取完成回调并发时仅最新一轮写 DOM
 async function loadSources() {
+  const seq = ++srcsSeq
   try {
     const r = await api('/sources')
+    if (seq !== srcsSeq) return
     state.sources = r.sources
     state.deletedBuiltins = r.deletedBuiltins || []
     renderSources()
     fillFilters(r.sources)
-  } catch (e) { $('#srcList').innerHTML = `<p class="err">${esc(e.message)}</p>` }
+  } catch (e) { if (seq === srcsSeq) $('#srcList').innerHTML = `<p class="err">${esc(e.message)}</p>` }
 }
 
 function renderDeletedSrcs() {

@@ -13,6 +13,7 @@
 
 import { stripHtml, truncateCodePoints } from './core/parser.js'
 import type { DigestLanguage, SummaryMode } from './core/types.js'
+import { escapeLinkText } from './digest.js'
 
 /** A display-ready item view sent to the summarizer. */
 export interface SummarizableItem {
@@ -139,11 +140,14 @@ export function extractiveSummary(
     return truncated ? `${slice}…` : `${slice}${language === 'zh' ? '。' : '.'}`
   }
   const lines = items.map((item, index) => {
-    const body = lead(item)
+    // 兜底文本进日报 md→mdLite：title/body/link 全过 escapeLinkText——
+    // feed 标题/摘要可含 [x](url) 或换行，裸插会被渲染成钓鱼链接/注入标题结构（audit-r8）
+    const body = escapeLinkText(lead(item))
     // 摘要兜底是纯文本编号列表——link 里的空白/控制符剥掉，防 feed 值换行注入列表结构
     const linkClean = (item.link ?? '').replace(/[\s\u0000-\u001f\u007f]/g, '')
-    const link = linkClean === '' ? '' : ` ${linkClean}`
-    return `${index + 1}. ${item.title}${body === '' ? '' : ` — ${body}`}${link}`
+    const linkSafe = escapeLinkText(linkClean) // URL 可含 [ ] ( )——mdLite 会把 [a](b) 子串渲染成链接
+    const link = linkSafe === '' ? '' : ` ${linkSafe}`
+    return `${index + 1}. ${escapeLinkText(item.title)}${body === '' ? '' : ` — ${body}`}${link}`
   })
   return truncateText(lines.join('\n'), maxLength)
 }
