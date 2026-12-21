@@ -901,7 +901,25 @@ export async function runDailyDigest(opts: DigestPipelineOptions): Promise<Diges
   // digests/index.json：历史日报索引（§4 契约，供 API/外部列历史）
   const indexFile = join(opts.digestsDir, 'index.json')
   let index: Array<{ date: string; items: number; degraded: boolean; note: string }> = []
-  try { index = JSON.parse(await readFile(indexFile, 'utf8')) } catch { /* first run */ }
+  try {
+    const parsed: unknown = JSON.parse(await readFile(indexFile, 'utf8'))
+    // index.json 是本地可写数据（手改/损坏/旧版）：非数组或条目缺 date 字符串时
+    // findIndex/sort 的 .date.localeCompare 抛 TypeError——日报文件已写完才炸，
+    // 此后每天重跑都在同一位置失败直到手工修（audit-r17）。逐条归一而非整体丢弃
+    if (Array.isArray(parsed)) {
+      index = parsed.flatMap((e) => {
+        if (typeof e !== 'object' || e === null) return []
+        const d = e as Record<string, unknown>
+        if (typeof d.date !== 'string' || !d.date) return []
+        return [{
+          date: d.date,
+          items: typeof d.items === 'number' && Number.isFinite(d.items) ? d.items : 0,
+          degraded: d.degraded === true,
+          note: typeof d.note === 'string' ? d.note : '',
+        }]
+      })
+    }
+  } catch { /* first run */ }
   const entry = { date: day, items: picked.length, degraded, note }
   const i = index.findIndex((e) => e.date === day)
   if (i >= 0) index[i] = entry

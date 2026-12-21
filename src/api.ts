@@ -94,6 +94,8 @@ const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 
 /** decodeURIComponent 对残缺 % 序列抛 URIError——路由 id 解码失败按"不存在"处理而非 500（audit-r7） */
 const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
+/** 年库 JSON 列容错：库文件本地可写——单行坏 JSON 不再让整页档案 500（与 sqlite-store jsonColumn 同口径） */
+const jcol = <T>(v: unknown, fb: T): T => { try { return (v ? JSON.parse(v as string) : fb) as T } catch { return fb } }
 
 export interface ApiDeps {
   store: StoreLike
@@ -275,7 +277,7 @@ export function apiArchive(deps: ApiDeps) {
         const sortKey = sp.get('sort') === 'fetched' ? 'fetchedAt' : "COALESCE(NULLIF(publishedAt,''),fetchedAt)"
         const rows = db.prepare(`SELECT items.* ${from} WHERE ${w} ORDER BY ${sortKey} DESC LIMIT ? OFFSET ?`).all(...args, size, (page - 1) * size) as Array<Record<string, unknown>>
         // 同热库列表：剥 content 省 ~700KB/页传输（档案视图复用列表渲染，同样不读 content）
-        const items = rows.map((r) => ({ ...r, content: undefined, tags: r.tags ? JSON.parse(r.tags as string) : undefined, reasons: r.reasons ? JSON.parse(r.reasons as string) : [], state: r.state ? JSON.parse(r.state as string) : {} }))
+        const items = rows.map((r) => ({ ...r, content: undefined, tags: jcol(r.tags, undefined), reasons: jcol(r.reasons, []), state: jcol(r.state, {}) }))
         sendJson(res, 200, { ok: true, total, page, pageSize: size, items })
       } catch (err) { sendJson(res, 500, { ok: false, error: String((err as Error)?.message || err) }) }
       return

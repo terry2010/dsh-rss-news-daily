@@ -287,3 +287,36 @@ test('textLooksForeign: 中文标题夹带英文型号不再误判外文', async
   // URL 不计入判定
   assert.equal(textLooksForeign('微软发布安全更新 https://example.com/some/very/long/path/that/hijacks'), false)
 })
+
+test('v2: digests/index.json 脏形状不炸管线——非数组与坏条目归一（audit-r17）', async () => {
+  const { runDailyDigest } = await import('../lib/digest-pipeline.js')
+  const { writeFileSync, readFileSync } = await import('node:fs')
+
+  // 形状一：合法 JSON 但非数组——旧代码 index.findIndex 直接 TypeError，日报写完才炸、每天重跑必炸
+  const store1 = await mkStore([mkItem(1)])
+  const o1 = mkOpts(store1)
+  writeFileSync(join(o1.digestsDir, 'index.json'), '{"not":"array"}')
+  const doc1 = await runDailyDigest(o1) // 不抛 = 修复生效
+  assert.ok(doc1.markdown.length > 0)
+  const idx1 = JSON.parse(readFileSync(join(o1.digestsDir, 'index.json'), 'utf8'))
+  assert.ok(Array.isArray(idx1) && idx1.length === 1 && idx1[0].date === doc1.date)
+
+  // 形状二：数组但条目混杂坏值——null/数字/缺 date/缺字段，旧代码 sort 的 .date.localeCompare TypeError
+  const store2 = await mkStore([mkItem(1)])
+  const o2 = mkOpts(store2)
+  writeFileSync(join(o2.digestsDir, 'index.json'), JSON.stringify([
+    1, null, 'x', {}, { date: 123 }, { date: '' },
+    { date: '2020-01-01', items: 'x', degraded: 'y' }, // 缺 note/坏字段 → 归一保留
+    { date: '2020-01-02', items: 7, degraded: true, note: 'old' },
+  ]))
+  const doc2 = await runDailyDigest(o2)
+  const idx2 = JSON.parse(readFileSync(join(o2.digestsDir, 'index.json'), 'utf8'))
+  const dates = idx2.map((e) => e.date).sort()
+  assert.deepEqual(dates, ['2020-01-01', '2020-01-02', doc2.date].sort())
+  const kept = idx2.find((e) => e.date === '2020-01-01')
+  assert.equal(kept.items, 0)      // 'x' → 0
+  assert.equal(kept.degraded, false) // 'y' → false
+  assert.equal(kept.note, '')      // 缺 → ''
+  const old = idx2.find((e) => e.date === '2020-01-02')
+  assert.equal(old.items, 7); assert.equal(old.degraded, true); assert.equal(old.note, 'old')
+})
