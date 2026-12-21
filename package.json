@@ -11,9 +11,7 @@
   },
   "files": [
     "lib",
-    "web",
     "native",
-    "src/sources.builtin.json",
     "cordis.patch.yml",
     "README.md"
   ],
