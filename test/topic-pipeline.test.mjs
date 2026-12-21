@@ -47,6 +47,29 @@ test('topic: 参数归一化——默认/关键词必填/日期交换/白名单'
   assert.equal(normalizeTopicParams({ keywords: ['x'], minScore: 7, maxItems: 500 }).ok, true)
 })
 
+test('topic: 落盘 meta 宽容归一——脏字段不炸管线', async () => {
+  const { coerceTopicParams } = await import(T)
+  // 模拟手改/旧版 index.json：非法日期、非数组 keywords、离谱 maxItems、异型 minScore
+  const dirty = coerceTopicParams({
+    keywords: 'openai', // 字符串不是数组——旧归一会逐字符当关键词
+    from: '2025-13-45', to: null,
+    sourceIds: 'src1', focus: 42,
+    minScore: 'high', maxItems: 999999,
+  })
+  assert.deepEqual(dirty.keywords, [])
+  assert.equal(dirty.from, '')
+  assert.equal(dirty.to, '')
+  assert.deepEqual(dirty.sourceIds, [])
+  assert.equal(dirty.focus, '')
+  assert.equal(dirty.minScore, 0)
+  assert.equal(dirty.maxItems, 500) // 钳到白名单上限，不再失控拉全库
+  const ok = coerceTopicParams({ keywords: [' AI ', '', 'x'.repeat(61), 'ai'], from: '2026-01-01', to: '2026-01-02', sourceIds: ['a', 'a', 'b'], focus: 'f', minScore: 5, maxItems: 200 })
+  assert.deepEqual(ok.keywords, ['AI', 'ai']) // >60 字符与空串被滤
+  assert.equal(ok.from, '2026-01-01')
+  assert.deepEqual(ok.sourceIds, ['a', 'b'])
+  assert.equal(ok.maxItems, 200)
+})
+
 // ---------- queryTopicCandidates ----------
 
 test('topic: 候选——关键词并集去重 + 过滤参数下推', async () => {

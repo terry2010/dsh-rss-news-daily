@@ -35,7 +35,7 @@ import { ensureEffortConfig } from './effort-config.js'
 import type { LlmClient } from './summarizer.js'
 import type { FeedItem, FetchCycleResult } from './core/types.js'
 import { inBlocklist, isShortLead, leadKey, truncateCodePoints } from './core/parser.js'
-import { listTopics, newTopicId, queryTopicCandidatesA, runTopicPipeline, topicKeyOf, upsertTopicMeta } from './topic-pipeline.js'
+import { coerceTopicParams, listTopics, newTopicId, queryTopicCandidatesA, runTopicPipeline, topicKeyOf, upsertTopicMeta } from './topic-pipeline.js'
 import type { TopicMeta, TopicParams } from './topic-pipeline.js'
 import { mountStatic } from './api.js'
 import { injectConnApi } from './conn-api.js'
@@ -1295,7 +1295,7 @@ export function apply(ctx: Context, config: ConfigType) {
       const topicClient = llmRuntime ? new DshLlmClient(llmRuntime, pickRoute(), log, 'topic') : undefined
       return runTopicPipeline({
         store,
-        params: { keywords: meta.keywords, from: meta.from, to: meta.to, sourceIds: meta.sourceIds, focus: meta.focus, minScore: meta.minScore, maxItems: meta.maxItems },
+        params: coerceTopicParams(meta), // index.json 是本地可写数据：regen 沿用旧 meta 时脏字段先归一再进管线
         meta,
         llmClient: topicClient,
         llmEnabled: config.llm.enabled,

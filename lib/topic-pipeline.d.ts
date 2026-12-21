@@ -54,6 +54,11 @@ export declare function normalizeTopicParams(body: unknown): {
     ok: false;
     error: string;
 };
+/** index.json 落盘 meta → 管线入参的宽容归一：手改/旧版本/损坏索引里的
+ *  from/to/keywords 等脏值不再直通 zonedDayBounds/迭代——归一而非拒绝
+ *  （专题还能跑出空结果，好过任务抛 RangeError 挂 error）。与 normalizeTopicParams
+ *  的差别：不做白名单拒绝，只做类型+日历日收敛。 */
+export declare function coerceTopicParams(meta: Partial<TopicMeta>): TopicParams;
 export declare function newTopicId(): string;
 /** 专题候选需要的最小 store 面（SqliteStore.queryItems 的 subset） */
 export interface TopicItemStore {

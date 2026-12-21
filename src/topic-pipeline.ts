@@ -95,6 +95,28 @@ export function normalizeTopicParams(body: unknown): { ok: true; params: TopicPa
   }
 }
 
+/** index.json 落盘 meta → 管线入参的宽容归一：手改/旧版本/损坏索引里的
+ *  from/to/keywords 等脏值不再直通 zonedDayBounds/迭代——归一而非拒绝
+ *  （专题还能跑出空结果，好过任务抛 RangeError 挂 error）。与 normalizeTopicParams
+ *  的差别：不做白名单拒绝，只做类型+日历日收敛。 */
+export function coerceTopicParams(meta: Partial<TopicMeta>): TopicParams {
+  const day = (v: unknown) => (typeof v === 'string' && isValidDayKey(v) ? v : '')
+  const num = (v: unknown, d: number) => (typeof v === 'number' && Number.isFinite(v) ? v : d)
+  return {
+    keywords: [...new Set(
+      (Array.isArray(meta.keywords) ? meta.keywords : [])
+        .map((k) => String(k ?? '').trim()).filter((k) => k.length > 0 && k.length <= 60),
+    )].slice(0, 10),
+    from: day(meta.from), to: day(meta.to),
+    sourceIds: [...new Set(
+      (Array.isArray(meta.sourceIds) ? meta.sourceIds : []).map((s) => String(s ?? '').trim()).filter(Boolean),
+    )].slice(0, 200),
+    focus: typeof meta.focus === 'string' ? meta.focus.slice(0, 500) : '',
+    minScore: Math.max(0, num(meta.minScore, 0)),
+    maxItems: Math.min(MAX_ITEMS_WHITELIST[MAX_ITEMS_WHITELIST.length - 1], Math.max(1, Math.floor(num(meta.maxItems, 100)))),
+  }
+}
+
 export function newTopicId(): string {
   return `t${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
 }
