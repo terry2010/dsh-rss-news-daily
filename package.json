@@ -68,6 +68,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run build && git diff --exit-code lib && node --test test/*.test.mjs",
     "sources:check": "node scripts/sources-check.mjs",
-    "prepublishOnly": "npm run build"
+    "prepublishOnly": "npm run build",
+    "sweep:orphans": "node scripts/sweep-orphan-hosts.mjs"
   }
 }

@@ -11,3 +11,4 @@
 
 - `npm test`（tsc 构建 + copy-assets + node --test）必须全绿再提交；内含 `git diff --exit-code lib`——lib/ 产物必须随 commit 入库。
 - 本地开发安装：`node scripts/install-to-profile.mjs desktop`（装本地构建、依赖写为 `file:`），重启 dsh 生效。
+- **dsh 重启会遗留孤儿 host 进程**（PPID=1 的 `dsh-desktop-host`，带全套插件继续跑、内存只涨不跌直至 V8 OOM——2026-12 崩溃实锤根因之一）。重启 dsh 后跑 `npm run sweep:orphans` 清理；install-to-profile 会顺带清历史孤儿。

@@ -11,7 +11,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { homedir } from 'node:os'
-import { execSync } from 'node:child_process'
+import { execSync, execFileSync } from 'node:child_process'
 
 const profile = process.argv[2] || 'desktop'
 // profile 名进路径拼接：限白名单字符，防 '../' 穿越到 ~/.dsh 之外（rmSync target 是递归删）
@@ -50,3 +50,10 @@ if (!pkg.dsh.profile.bundles.includes('dsh-rss-news-daily')) {
 writeFileSync(pkgPath, JSON.stringify(pkg, null, 2) + '\n')
 console.log(`installed -> ${target}`)
 console.log(`bundle registered in ${profile}/package.json; 重启 dsh 生效`)
+
+// dsh 重启会把旧 host 子进程留成孤儿（PPID=1 的 dsh-desktop-host），带着全套
+// 插件继续跑、内存只涨不跌直至 V8 OOM。装完先清历史孤儿；本次重启新产生的
+// 孤儿需重启后再跑一次：node scripts/sweep-orphan-hosts.mjs
+try {
+  execFileSync(process.execPath, [join(root, 'scripts', 'sweep-orphan-hosts.mjs')], { stdio: 'inherit' })
+} catch { /* 清理失败不阻塞安装 */ }
