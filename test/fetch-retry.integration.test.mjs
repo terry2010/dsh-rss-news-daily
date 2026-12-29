@@ -72,7 +72,7 @@ test('单源重试显示进度并走自动翻译，翻译完成后恢复空闲�
     effect: (fn) => { fn(); return () => {} },
     inject(names, callback) {
       if (names[0] === 'llm') callback({ llm })
-      if (names[0] === 'timer') callback(ctx) // ['timer','tools'] 装配块：复用顶层 mock 的 tools/timeout/interval
+      if (names[0] === 'std:timer' || names[0] === 'timer') callback(ctx) // timer 双键装配块：复用顶层 mock 的 tools/timeout/interval
       if (names[0] === 'webServer') callback({ webServer: { register: (entry) => { registrations.push(entry); return () => {} } } })
       if (names[0] === 'connection') callback({ effect: (fn) => { fn(); return () => {} }, connection: { fetch: { register: (route) => {
         registrations.push({
@@ -213,7 +213,7 @@ test('翻译 LLM 挂起不返回 → llm.timeoutMs 超时释放抓取循环，�
     effect: (fn) => { fn(); return () => {} },
     inject(names, callback) {
       if (names[0] === 'llm') callback({ llm })
-      if (names[0] === 'timer') callback(ctx) // ['timer','tools'] 装配块：复用顶层 mock 的 tools/timeout/interval
+      if (names[0] === 'std:timer' || names[0] === 'timer') callback(ctx) // timer 双键装配块：复用顶层 mock 的 tools/timeout/interval
       if (names[0] === 'webServer') callback({ webServer: { register: (entry) => { registrations.push(entry); return () => {} } } })
       if (names[0] === 'connection') callback({ effect: (fn) => { fn(); return () => {} }, connection: { fetch: { register: (route) => {
         registrations.push({

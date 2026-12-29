@@ -5,7 +5,10 @@ test('bundle contract: name/inject/Config/apply all exported', async () => {
   const mod = await import('../lib/index.js')
   assert.equal(mod.name, 'rss-news-daily')
   assert.ok(Array.isArray(mod.inject))
-  for (const svc of ['timer', 'tools']) assert.ok(mod.inject.includes(svc), `inject missing ${svc}`)
+  assert.ok(mod.inject.includes('tools'), 'inject missing tools')
+  // timer 服务键按 dsh 版本二选一（std:timer / timer）——静态写死任一键都会让另一版本永久 pending
+  assert.ok(!mod.inject.includes('std:timer') && !mod.inject.includes('timer'),
+    'timer must be injected dynamically for old/new dsh compatibility')
   assert.ok(!mod.inject.includes('webServer'), 'webServer must stay optional (ctx.inject), not static')
   assert.equal(typeof mod.apply, 'function')
   assert.ok(mod.Config, 'Config schema missing')
@@ -28,6 +31,27 @@ test('apply is callable with stub ctx and does not throw', async () => {
   const config = typeof Config === 'function' ? Config({}) : {}
   assert.doesNotThrow(() => apply(ctx, config))
   assert.ok(logs.some((m) => String(m).includes('loaded')), 'expected loaded log')
+})
+
+test('timer runtime injection covers both std:timer (dsh 0.4+) and legacy timer', async () => {
+  const { apply, Config } = await import('../lib/index.js')
+  const { mkdtempSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const dir = mkdtempSync(join(tmpdir(), 'rnd-dual-timer-'))
+  writeFileSync(join(dir, 'prefs.json'), '{}')
+  const seen = []
+  const ctx = {
+    logger: () => ({ info() {}, warn() {}, error() {} }),
+    inject(names) { seen.push(names[0]) },
+  }
+  const dispose = apply(ctx, Config({ dataDir: dir }))
+  for (let i = 0; i < 100 && !(seen.includes('std:timer') && seen.includes('timer')); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+  assert.ok(seen.includes('std:timer'), 'must dynamically inject std:timer for dsh 0.4+')
+  assert.ok(seen.includes('timer'), 'must also dynamically inject legacy timer for older dsh')
+  dispose?.()
 })
 
 test('enabled=false: apply returns inert without IO', async () => {

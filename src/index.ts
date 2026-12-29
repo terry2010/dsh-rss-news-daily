@@ -3,7 +3,7 @@
  *
  * 契约（cordis bundle）：
  *  - name    'rss-news-daily'（cordis.patch.yml 里 id 必须一致）
- *  - inject  ['timer','tools']（静态依赖；webServer/llm 为可选能力走 ctx.inject）
+ *  - inject  ['tools']（静态依赖；timer 走运行期双键探测，webServer/llm 为可选能力走 ctx.inject）
  *  - Config  Schemastery schema（src/config.ts）
  *  - apply   挂载点：store → fetcher → tools → scheduler
  *
@@ -68,9 +68,11 @@ export const name = 'rss-news-daily'
 /** 本插件对外提供的服务（cordis loaders 读取）——伴随插件经 inject 消费。 */
 export const provide = 'rndSources'
 
-/** 静态依赖：定时调度与模型工具——缺了核心不成立。
+/** 静态依赖：模型工具——缺了核心不成立。
+ *  timer 服务键在 dsh 0.4.0-alpha.2 迁到 `std:timer`，旧版 dsh 仍是 `timer`；静态 inject 写死任一键都会在另一版本永久 pending，
+ *  所以不在静态 inject 声明 timer，改为运行期同时探测两套键。
  *  webServer/llm 走 ctx.inject 可选声明（无 webServer 的 headless profile 也要能加载）。 */
-export const inject = ['timer', 'tools']
+export const inject = ['tools']
 
 function resolveDataDir(configured: string): string {
   if (configured) return configured
@@ -674,6 +676,9 @@ export function apply(ctx: Context, config: ConfigType) {
     return { status: r, done }
   }
   // ---- 快报调度器：每类型独立槽位（lastRun 落 meta.briefRuns）——取全部启用类型的最近到期时刻挂一只钟 ----
+  // timer 服务键按 dsh 版本二选一（std:timer / timer），只能经 armRuntime 注入后的子上下文 c 访问；
+  // 外层 ctx 的静态 inject 不再声明 timer，直接 ctx.timeout 会抛 "cannot get property std:timer without inject"。
+  let timerSeam: TimerSeam | undefined
   let briefTimer: (() => void) | undefined
   const armBriefs = () => {
     briefTimer?.(); briefTimer = undefined
@@ -684,8 +689,8 @@ export function apply(ctx: Context, config: ConfigType) {
       const ms = nextBriefMs(t, briefRuns()[t.id], now, config.timezone || undefined)
       if (ms < best) best = ms
     }
-    if (!Number.isFinite(best)) return // 没有启用类型/全部停用——不挂钟
-    briefTimer = (ctx as unknown as TimerSeam).timeout(() => onBriefDue(), Math.max(1_000, best))
+    if (!Number.isFinite(best) || !timerSeam) return // 没有启用类型/全部停用/计时上下文未就绪——不挂钟（就绪后 armRuntime 会再调 armBriefs）
+    briefTimer = timerSeam.timeout(() => onBriefDue(), Math.max(1_000, best))
   }
   const onBriefDue = () => {
     try {
@@ -787,13 +792,13 @@ export function apply(ctx: Context, config: ConfigType) {
   const armPeak = () => {
     peakTimer?.(); peakTimer = undefined
     const p = peakCfg()
-    if (p?.enabled !== true) return
+    if (p?.enabled !== true || !timerSeam) return
     const next = nextPeakTransition(new Date(), { start: p.start ?? '', end: p.end ?? '' }, config.timezone || undefined)
-    if (next) peakTimer = (ctx as unknown as TimerSeam).timeout(() => onPeakEdge(), Math.max(1000, next.getTime() - Date.now()))
+    if (next) peakTimer = timerSeam.timeout(() => onPeakEdge(), Math.max(1000, next.getTime() - Date.now()))
   }
   const onPeakEdge = () => {
     peakTimer = undefined
-    if (peakNow()) { armPeak(); if (!peakTimer) peakTimer = (ctx as unknown as TimerSeam).timeout(() => onPeakEdge(), 30_000); return } // 提早触发兜底：还在峰内 30s 后重试
+    if (peakNow()) { armPeak(); if (!peakTimer && timerSeam) peakTimer = timerSeam.timeout(() => onPeakEdge(), 30_000); return } // 提早触发兜底：还在峰内 30s 后重试
     taskQ.pump() // 放行所有高峰挂起的任务
     if (store.meta.peakDefer) { log.info(`peak ended: backfilling deferred AI work since ${store.meta.peakDefer.since ?? 'n/a'}`); backfillOrClear() }
     armPeak() // 挂下一次边界（明天的进峰）
@@ -1464,10 +1469,11 @@ export function apply(ctx: Context, config: ConfigType) {
       // →registerTools TypeError→整条初始化作废、插件永久 inert、面板全空）。
       // 改走 ctx.inject：服务缺席时 pends 不崩，服务恢复/替换时回调重跑自愈；
       // runtimeArmed 保证同一代 apply 只装配一次。
-      ctx.inject(['timer', 'tools'], (c) => {
+      const armRuntime = (c: Context) => {
         if (disposed || runtimeArmed) return
         try {
           runtimeArmed = true
+          timerSeam = c as unknown as TimerSeam
           disposers.push(registerTools(c, svc))
           disposers.push(startScheduler(c as unknown as TimerSeam, {
             fetch: {
@@ -1501,7 +1507,11 @@ export function apply(ctx: Context, config: ConfigType) {
           runtimeArmed = false // 本代失败不永久锁死——服务下次可用/替换时回调重跑再试
           log.error('runtime services init failed; will retry when timer/tools are (re)provided', e)
         }
-      })
+      }
+      // 新旧 dsh 双兼容：0.4.0-alpha.2+ 提供 std:timer，老版提供 timer；哪个可用都会触发装配，runtimeArmed 防重入。
+      // 两个回调必须各自独立（cordis 以 callback 身份登记 runtime，复用同一函数会让两个 inject 声明互相覆盖）。
+      ctx.inject(['std:timer', 'tools'], (c) => armRuntime(c))
+      ctx.inject(['timer', 'tools'], (c) => armRuntime(c))
     })
     .catch((e) => { bootMark(`store load failed final: ${e instanceof Error ? e.message : e}`); log.error('store load failed; plugin degraded to inert', e) })
 
@@ -1584,6 +1594,7 @@ export function apply(ctx: Context, config: ConfigType) {
   // sqlite 句柄+内存窗口每次 reload 各漏一份——22:18 批量更新事故的另一半根因。
   return () => {
     disposed = true
+    timerSeam = undefined
     fetchAbort?.abort() // 三个控制器直接 abort：覆盖不走 taskQ 的直跑路径（retry-fetch 等）
     digestAbort?.abort()
     topicAbort?.abort()
